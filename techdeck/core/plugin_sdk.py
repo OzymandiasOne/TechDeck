@@ -1654,6 +1654,25 @@ def ppn_dypn(ppn, dypn) -> str:
     return f"{ppn}-{dypn.rsplit('-', 1)[1]}"
 
 
+def note_says_bend(note) -> bool:
+    """True when a PO NOTES cell TELLS us the part is bent ('BEND',
+    'H17-2 BEND'). A note with a '?' in it is somebody ASKING, not telling -
+    Batch 518 carried 'BEND?' on two flat plates (H7212585-H452-2/-3) and a
+    bare substring test filed both as formed: binder copies, Bent Plates rows,
+    and a FORMED stamp waiting in Kitting. Every reader of the NOTES column
+    uses this, so the apps cannot disagree about what counts."""
+    text = str(note or "").casefold()
+    return "bend" in text and "?" not in text
+
+
+def note_asks_bend(note) -> bool:
+    """True for the 'BEND?' kind of note - mentions a bend but as a question.
+    For logging what `note_says_bend` turned down, so nothing is dropped
+    silently."""
+    text = str(note or "").casefold()
+    return "bend" in text and "?" in text
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 922 tube materials + PO (QF-QU-09) reading
 #

@@ -531,3 +531,46 @@ def test_a_rerun_still_overwrites_with_a_real_value(ff, tmp_path):
     }], lambda *a: None)
     ws = openpyxl.load_workbook(path)["Bent Plates"]
     assert ws.cell(3, 4).value == "262028652-A231"
+
+
+# ── 'BEND?' is a question, not a bend (Batch 518, 2026-11-30) ────────────────
+# Somebody typed 'BEND?' in the PO NOTES of two flat plates to ASK. Method 2
+# matched the substring 'bend' and put both in the forming binder and on the
+# Bent Plates sheet - which is what tells 922 Kitting to stamp FORMED.
+
+def _batch_with_plate(tmp_path, order, dypn):
+    cad = tmp_path / "Batch 518" / f"{order}-X" / "CAD-AND-SHOP-PRINTS"
+    cad.mkdir(parents=True)
+    (cad / f"{dypn} PLT.pdf").write_bytes(b"%PDF-1.4")
+    return tmp_path / "Batch 518"
+
+
+def test_a_bend_question_is_not_taken_by_method2(ff, tmp_path):
+    batch = _batch_with_plate(tmp_path, "FJ325603", "H7212585-H452-2")
+    po = _po_workbook(tmp_path, [
+        ["FJ325603", "H7212585-H452", "H7212585-H452-2", "262028653-92", "BEND?"],
+    ], _MATERIALS)
+    lines = []
+    lookup = ff._load_po_lookup(po, lines.append)
+    assert ff._method2(batch, lookup, lines.append) == {}
+    said = [l for l in lines if "H7212585-H452-2" in l and "BEND?" in l]
+    assert len(said) == 1, lines          # told once, never silently dropped
+
+
+def test_a_plain_bend_note_is_still_taken_by_method2(ff, tmp_path):
+    batch = _batch_with_plate(tmp_path, "FJ325603", "H7212585-H452-2")
+    po = _po_workbook(tmp_path, [
+        ["FJ325603", "H7212585-H452", "H7212585-H452-2", "262028653-92", "H452-2 BEND"],
+    ], _MATERIALS)
+    found = ff._method2(batch, ff._load_po_lookup(po, print), print)
+    assert [e["dypn"] for e in found.values()] == ["H7212585-H452-2"]
+
+
+def test_a_bend_question_does_not_win_the_row_pick(ff, tmp_path):
+    # Rod row carries the question; the silent plate row must still be chosen.
+    po = _po_workbook(tmp_path, [
+        ["BK499434", "R6455461-H51", "R6455461-H51-2", "262028653-12", "BEND?"],
+        ["BK499434", "R6455461-H51", "R6455461-H51-2", "262028653-11", ""],
+    ], _MATERIALS)
+    lookup = ff._load_po_lookup(po, print)
+    assert lookup[("bk499434", "r6455461-h51-2")]["SOURCE MATERIAL"] == "262028653-11"

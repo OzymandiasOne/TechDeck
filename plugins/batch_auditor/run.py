@@ -60,7 +60,8 @@ def _count_bend_notes(po_path: Path) -> int:
         n = 0
         for r in range(hr + 1, ws.max_row + 1):
             v = ws.cell(r, c).value
-            if v and 'bend' in str(v).lower():
+            # 'BEND?' is a question, not a bend - same test FormingFinder uses.
+            if sdk.note_says_bend(v):
                 n += 1
         return n
     finally:
