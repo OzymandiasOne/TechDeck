@@ -85,7 +85,13 @@ a = Analysis(
         # PyInstaller never sees them (see the note at the top of this file). Kept
         # in step with that config.yaml by ship-readiness gate E15.
         'ch_ppocr_v3_det', 'ch_ppocr_v3_rec', 'ch_ppocr_v2_cls',
-        'win32com', 'win32com.client', 'pythoncom', 'pywintypes'
+        'win32com', 'win32com.client', 'pythoncom', 'pywintypes',
+        # pywintypes imports win32timezone from C, the first time a COM call hands
+        # back a DATE - PyInstaller cannot see that import. Without it every
+        # Excel cell read that touches a date dies "No module named
+        # 'win32timezone'" in the frozen exe only (911 SSPO Invoicing Prep's
+        # print-time ###### check, every nest, 11/25/2026). Gate: E17.
+        'win32timezone'
     ],
     hookspath=[],
     hooksconfig={},

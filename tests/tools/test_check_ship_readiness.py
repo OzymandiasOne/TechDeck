@@ -486,3 +486,35 @@ def test_e14_the_whole_plugin_roster_is_clean():
         for line_no, what, _fix in C.find_max_path_risks(tree):
             offenders.append(f"{run_py.parent.name}:{line_no} {what}")
     assert offenders == []
+
+
+# ---------------------------------------------------------------- E17
+# pywintypes imports win32timezone from C the first time a COM call returns a
+# DATE; PyInstaller cannot see it. 911 SSPO Invoicing Prep's print-time ######
+# check died "No module named 'win32timezone'" on every nest, frozen exe only
+# (A.T.'s 11/25/2026 run).
+
+def test_e17_flags_pywin32_without_win32timezone():
+    errors: list[str] = []
+    C.check_lazy_companions(["win32com", "win32com.client", "pythoncom",
+                             "pywintypes"], errors)
+    assert len(errors) == 1 and "win32timezone" in errors[0]
+
+
+def test_e17_passes_with_the_companion():
+    errors: list[str] = []
+    C.check_lazy_companions(["pywintypes", "win32timezone"], errors)
+    assert errors == []
+
+
+def test_e17_silent_when_the_package_is_not_bundled():
+    errors: list[str] = []
+    C.check_lazy_companions(["openpyxl"], errors)
+    assert errors == []
+
+
+def test_e17_the_real_spec_is_clean():
+    hidden, _datas = C.parse_spec()
+    errors: list[str] = []
+    C.check_lazy_companions(hidden, errors)
+    assert errors == []

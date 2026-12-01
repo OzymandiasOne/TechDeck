@@ -113,6 +113,15 @@ Checks (E = error, fails the build; W = warning):
       user. When they drift, a user's report names a build that never existed
       and a bug lands against the wrong version (911 Inspection Dimensions
       shipped plugin.json 0.5.0 with VERSION = "0.4.0", 2026-09-01).
+  E17 a package that imports a COMPANION module from C on first use needs
+      that companion in hiddenimports whenever the package itself is there.
+      PyInstaller only follows Python import statements, so the companion is
+      left out, the build succeeds, and the frozen exe fails only when the
+      code path runs. pywintypes imports win32timezone the first time a COM
+      call hands back a DATE - so every Excel cell read that touched a date
+      died "No module named 'win32timezone'" (911 SSPO Invoicing Prep's
+      print-time ###### check, on every nest of A.T.'s 11/25/2026 run) while
+      the same code was fine in dev.
 
 Output is ASCII only (this runs from build.ps1).
 """
@@ -529,6 +538,34 @@ def check_runtime_string_imports(hidden: list[str], errors: list[str],
                     f"importable package in the installed {pkg}, so hiddenimports "
                     f"cannot freeze it. Check the pinned version in requirements.txt."
                 )
+
+
+# E17: companions a package imports from C on first use (Hard Rule 8)
+#
+# One entry per package whose compiled code imports another module by name at
+# runtime. If ANY trigger is in hiddenimports, `needs` must be too.
+_LAZY_COMPANIONS = (
+    {
+        "triggers": ("win32com", "win32com.client", "pythoncom", "pywintypes"),
+        "needs": "win32timezone",
+        "why": "pywintypes imports it from C the first time a COM call returns a "
+               "DATE - any Excel cell read that touches a date",
+    },
+)
+
+
+def check_lazy_companions(hidden: list[str], errors: list[str]) -> None:
+    """E17 - a C-imported companion must ride along with its package."""
+    for entry in _LAZY_COMPANIONS:
+        present = [t for t in entry["triggers"] if t in hidden]
+        if present and entry["needs"] not in hidden:
+            errors.append(
+                f"E17 TechDeck.spec hiddenimports has {', '.join(present)} but not "
+                f"'{entry['needs']}' - {entry['why']}, so PyInstaller never sees "
+                f"the import and the frozen exe dies \"No module named "
+                f"'{entry['needs']}'\" only when that code runs. Add it to "
+                f"hiddenimports (Hard Rule 8)."
+            )
 
 
 # ---------------------------------------------------------------- spec parsing
@@ -1007,6 +1044,9 @@ def main() -> int:
 
     # E15 - submodules a package imports by runtime string
     check_runtime_string_imports(hidden, errors, warnings)
+
+    # E17 - companions a package imports from C on first use
+    check_lazy_companions(hidden, errors)
 
     module_map = build_module_map()
     reachable_fp, available_tp = compute_frozen_surface(module_map, hidden)
