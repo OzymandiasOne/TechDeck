@@ -585,3 +585,153 @@ def test_a_missing_column_warns_and_blanks_it_without_shifting_the_rest(mod, tmp
     assert any("Notes" in ln for ln in logged)
     # the column after it is still the right one, not shifted left
     assert str(ws.cell(1, col + 1).value).strip().upper() == "ASA SALES REP"
+
+
+# ---------------------------------------------------------------------------------
+# v2.6.0 (A.T., 2026-12-01): "something not going right with invoicing prep...
+# with the partials, and on the last run it gave me not just the selected date
+# selection for the prep folders."
+# ---------------------------------------------------------------------------------
+LAST_WEEK = (date(2026, 11, 14), date(2026, 11, 20))     # her 11/20 run
+THIS_WEEK = (date(2026, 11, 21), date(2026, 11, 25))     # what 11/25 should have been
+
+# The real forecast lines, 2026-12-01: the first shipment's SubGroup is BLANK,
+# only the later ones are labelled - while the pricing master says "PARTIAL 1".
+L014_FIRST = ("1000129724", 3, "61873", datetime(2026, 11, 20), "")
+L014_SECOND = ("1000129724", 3, "62296", datetime(2026, 11, 25), "PARTIAL 2")
+
+
+def _rows(mod, *lines):
+    return [mod.ForecastRow(*ln) for ln in lines]
+
+
+def test_partial_1_takes_the_blank_forecast_line(mod):
+    # L014 5CDAZR on 11/20: was blank + "no forecast line has SubGroup PARTIAL 1".
+    row, why = mod._pick_forecast_row(_rows(mod, L014_FIRST, L014_SECOND),
+                                      LAST_WEEK, {"PARTIAL 1"})
+    assert why is None and row.invoice == "61873"
+
+
+def test_partial_1_with_later_partials_not_yet_invoiced(mod):
+    # S031 503785 on 11/20: blank line 61815 beside empty PARTIAL 2 / PARTIAL 3.
+    lines = _rows(mod, ("1000129724", 1, "", None, "PARTIAL 2"),
+                  ("1000129724", 1, "", None, "PARTIAL 3"),
+                  ("1000129724", 1, "61815", datetime(2026, 11, 20), ""))
+    row, why = mod._pick_forecast_row(lines, LAST_WEEK, {"PARTIAL 1"})
+    assert why is None and row.invoice == "61815"
+
+
+def test_partial_2_in_its_own_week_gets_its_own_invoice(mod):
+    row, why = mod._pick_forecast_row(_rows(mod, L014_FIRST, L014_SECOND),
+                                      THIS_WEEK, {"PARTIAL 2"})
+    assert why is None and row.invoice == "62296"
+
+
+@pytest.mark.parametrize("spelling", ["PARTIAL1", "Partial #1", "partial  01"])
+def test_partial_1_spellings(mod, spelling):
+    row, why = mod._pick_forecast_row(_rows(mod, L014_FIRST, L014_SECOND),
+                                      LAST_WEEK, {mod._norm_subgroup(spelling)})
+    assert why is None and row.invoice == "61873"
+
+
+def test_a_labelled_partial_1_line_still_wins_over_a_blank_one(mod):
+    lines = _rows(mod, ("PO", 1, "111", datetime(2026, 11, 20), ""),
+                  ("PO", 1, "222", datetime(2026, 11, 20), "PARTIAL 1"))
+    row, why = mod._pick_forecast_row(lines, LAST_WEEK, {"PARTIAL 1"})
+    assert why is None and row.invoice == "222"
+
+
+def test_partial_1_never_takes_another_named_partial(mod):
+    row, why = mod._pick_forecast_row(_rows(mod, L014_SECOND), LAST_WEEK,
+                                      {"PARTIAL 1"})
+    assert row.invoice == "" and why == "no forecast line has SubGroup PARTIAL 1"
+
+
+def test_only_partial_1_falls_back_to_blank(mod):
+    # A blank line is the FIRST shipment - never a stand-in for PARTIAL 3.
+    row, why = mod._pick_forecast_row(_rows(mod, L014_FIRST, L014_SECOND),
+                                      THIS_WEEK, {"PARTIAL 3"})
+    assert row.invoice == "" and why == "no forecast line has SubGroup PARTIAL 3"
+
+
+# --- the close-out range opens where the last one stopped ------------------------
+def test_no_memory_opens_on_the_last_7_days(mod):
+    assert mod._default_range(date(2026, 11, 20), None) == LAST_WEEK
+
+
+def test_the_thanksgiving_wednesday_run(mod):
+    # 11/25 opened on 11/19-11/25 and re-split all 25 of 11/20's nests.
+    assert mod._default_range(date(2026, 11, 25), LAST_WEEK) == THIS_WEEK
+
+
+def test_a_same_day_rerun_reopens_the_same_range(mod):
+    # 11/13: the 12:05 run, then a "Rev 1" re-run at 14:38 for the same week.
+    last = (date(2026, 11, 7), date(2026, 11, 13))
+    assert mod._default_range(date(2026, 11, 13), last) == last
+
+
+def test_a_skipped_week_is_caught_up(mod):
+    last = (date(2026, 11, 7), date(2026, 11, 13))
+    assert mod._default_range(date(2026, 11, 27), last) == (
+        date(2026, 11, 14), date(2026, 11, 27))
+
+
+def test_a_stale_memory_falls_back_to_the_week(mod):
+    last = (date(2026, 9, 1), date(2026, 9, 4))
+    today = date(2026, 11, 25)
+    assert mod._default_range(today, last) == (date(2026, 11, 19), today)
+
+
+def test_overlap_is_called_out(mod):
+    note = mod._overlap_note((date(2026, 11, 19), date(2026, 11, 25)), LAST_WEEK)
+    assert note.startswith("11/19/2026 - 11/20/2026 was already closed out")
+    assert "(11/14/2026 - 11/20/2026)" in note
+
+
+def test_overlap_of_one_day_names_the_day(mod):
+    note = mod._overlap_note((date(2026, 11, 20), date(2026, 11, 25)), LAST_WEEK)
+    assert note.startswith("11/20/2026 was already closed out")
+
+
+@pytest.mark.parametrize("chosen", [LAST_WEEK, THIS_WEEK,
+                                    (date(2026, 11, 1), date(2026, 11, 13))])
+def test_no_note_for_a_rerun_or_a_clear_range(mod, chosen):
+    assert mod._overlap_note(chosen, LAST_WEEK) is None
+    assert mod._overlap_note(chosen, None) is None
+
+
+def test_memory_round_trip(mod, monkeypatch):
+    store = {}
+    monkeypatch.setattr(mod.sdk, "save_toggle_memory",
+                        lambda key, val: store.__setitem__(key, dict(val)))
+    monkeypatch.setattr(mod.sdk, "load_toggle_memory",
+                        lambda key: store.get(key, {}))
+    assert mod._load_last_closeout() is None
+    mod._save_last_closeout(LAST_WEEK)
+    assert mod._load_last_closeout() == LAST_WEEK
+    store[mod.CLOSEOUT_MEMORY_KEY] = {"start": "garbage", "end": "2026-11-20"}
+    assert mod._load_last_closeout() is None              # never a crash
+
+
+def test_dialog_opens_after_last_close_out_and_warns_on_overlap(mod, qapp,
+                                                                monkeypatch):
+    from PySide6.QtCore import QDate
+    from PySide6.QtWidgets import QDateEdit, QLabel
+    seen = {}
+
+    def fake_exec(dlg):
+        start, end = dlg.findChildren(QDateEdit)
+        warn = dlg.findChild(QLabel, "overlapWarning")
+        seen["opened"] = (start.date().toPython(), end.date().toPython())
+        seen["warned_at_open"] = not warn.isHidden()
+        start.setDate(QDate(2026, 11, 19))                # what 11/25 defaulted to
+        seen["warned_after"] = not warn.isHidden()
+        seen["text"] = warn.text()
+        return mod.QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(mod.QDialog, "exec", fake_exec)
+    got = mod._ask_date_range(today=date(2026, 11, 25), last=LAST_WEEK)
+    assert seen["opened"] == THIS_WEEK
+    assert seen["warned_at_open"] is False
+    assert seen["warned_after"] is True and "11/19/2026 - 11/20/2026" in seen["text"]
+    assert got == (date(2026, 11, 19), date(2026, 11, 25))

@@ -2,8 +2,9 @@
 911 SSPO Invoicing Prep  (plugin id: 911_sspo_invoicing_prep, family: 911)
 ==========================================================================
 Takes an SSPO pricing sheet — including a full copy of the ENTIRE pricing master —
-asks for the close-out date range (two calendar pickers, defaulting to the last
-7 days), keeps only the rows whose "Firm VPD" date falls inside it, and splits
+asks for the close-out date range (two calendar pickers, opening the day after
+the last close-out this machine ran - v2.6.0; the last 7 days when there is
+none), keeps only the rows whose "Firm VPD" date falls inside it, and splits
 those into one workbook per Batch + Nest, named "{BATCH} {NEST} Pricing Back
 Up.xlsx", each saved in its own "{BATCH} {NEST} Invoicing Docs" subfolder of a
 new folder next to the file the user picks. (v2.2.0: the date range replaces
@@ -75,7 +76,7 @@ import os
 import re
 import shutil
 from copy import copy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -175,6 +176,9 @@ SHIP_DATE_HEADER = "SHIP DATE"
 # both forecast sheets (BC), per invoicing 2026-09-28. It is what ties a
 # close-out's rows to the right forecast shipment line.
 SUBGROUP_HEADER = "SUBGROUP"
+# "PARTIAL 1" / "PARTIAL1" / "Partial #1" (already upper-cased + space-collapsed
+# by _norm_subgroup): the first shipment, which the forecast leaves blank.
+FIRST_PARTIAL_RE = re.compile(r"PARTIAL\s*#?\s*0*1")
 FORECAST_SCAN_COLS = 90        # header scan width: BD is column 56, keep headroom
 INV_NUMBER_CELL = "G2"
 INV_DATE_CELL = "G3"
@@ -265,11 +269,94 @@ def _pick_sheet(wb, log):
         "Could not find a sheet with 'Batch' and 'Nest Pkg Nbr' columns.")
 
 
-def _ask_date_range(parent=None):
-    """Modal close-out date-range dialog: two calendar pickers, defaulting to the
-    last 7 days (a week back through today — one whole close-out week when run on
-    the usual Friday). Returns (start_date, end_date) as datetime.date with
-    start <= end, or None on cancel. Main-thread only (this is a GUI plugin)."""
+# v2.6.0 (A.T., 2026-12-01): "it gave me not just the selected date selection."
+# The pickers used to open on a blind "last 7 days", which is one close-out week
+# only when the run lands on the usual Friday. Thanksgiving week she ran on
+# Wednesday 11/25: the default 11/19-11/25 reached back over Friday 11/20 - LAST
+# week's close-out - so all 25 of last week's nests came out again beside the 13
+# new ones (and L014 5CDAZR's PARTIAL 1 + PARTIAL 2 landed in one close-out, which
+# blanked its invoice). The range each successful run used is now remembered per
+# machine (settings.json, which an app update leaves alone) and the pickers open
+# the day AFTER it ended.
+CLOSEOUT_MEMORY_KEY = "911_sspo_invoicing_prep.closeout_range"
+# Older than this and the memory is no help (a new machine, a long break): fall
+# back to the plain week rather than open on a months-long range.
+CLOSEOUT_MEMORY_MAX_GAP_DAYS = 31
+
+
+def _md(d: date) -> str:
+    """11/20/2026 - the pickers' own M/d/yyyy, no leading zeros."""
+    return f"{d.month}/{d.day}/{d.year}"
+
+
+def _load_last_closeout():
+    """(start, end) of the last close-out this machine ran, or None."""
+    saved = sdk.load_toggle_memory(CLOSEOUT_MEMORY_KEY)
+    try:
+        start = date.fromisoformat(saved["start"])
+        end = date.fromisoformat(saved["end"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (start, end) if start <= end else None
+
+
+def _save_last_closeout(date_range) -> None:
+    """Remember a SUCCESSFUL run's range. A cancel or a failed run saves nothing,
+    so the next run still opens on the close-out that never finished."""
+    if date_range is None:
+        return
+    start, end = date_range
+    sdk.save_toggle_memory(CLOSEOUT_MEMORY_KEY,
+                           {"start": start.isoformat(), "end": end.isoformat()})
+
+
+def _default_range(today: date, last):
+    """Where the pickers open:
+      * no memory, or a stale one -> the last 7 days (the old default);
+      * today on or before the last end -> that same range again: a re-run of
+        the close-out just done (the 11/13 "Rev 1" re-run is the real case);
+      * otherwise -> the day after the last close-out ended, through today.
+        Picks up exactly where the last one stopped, whatever day of the week
+        this run lands on, and a skipped week is caught up rather than lost."""
+    week = (today - timedelta(days=6), today)
+    if last is None:
+        return week
+    start, end = last
+    if today <= end:
+        return start, end
+    if (today - end).days > CLOSEOUT_MEMORY_MAX_GAP_DAYS:
+        return week
+    return end + timedelta(days=1), today
+
+
+def _overlap_note(chosen, last, name_last=True):
+    """The warning under the pickers, or None. Fires when the chosen range
+    re-covers days the last close-out already took - the 11/25 bug. Silent for a
+    re-run of exactly the last range (deliberate) and for a range clear of it.
+    `name_last=False` drops the "(last range)" aside - the dialog already shows
+    it on the grey line right above."""
+    if last is None:
+        return None
+    start, end = chosen
+    last_start, last_end = last
+    if (start, end) == (last_start, last_end) or start > last_end or end < last_start:
+        return None
+    a, b = max(start, last_start), min(end, last_end)
+    days = _md(a) if a == b else f"{_md(a)} - {_md(b)}"
+    aside = f" ({_md(last_start)} - {_md(last_end)})" if name_last else ""
+    return (f"{days} was already closed out on your last run{aside}. "
+            "Rows from those days would be split again.")
+
+
+def _ask_date_range(parent=None, today=None, last=None):
+    """Modal close-out date-range dialog: two calendar pickers, opening on
+    `_default_range` (the day after the last close-out through today; the last 7
+    days when there's no memory). `last` = the remembered (start, end), shown as
+    a quiet hint, with a warning whenever the picked range overlaps it. Returns
+    (start_date, end_date) as datetime.date with start <= end, or None on
+    cancel. Main-thread only (this is a GUI plugin)."""
+    today = today or date.today()
+    start0, end0 = _default_range(today, last)
     dlg = QDialog(parent)
     dlg.setWindowTitle("Close-out date range")
     layout = QVBoxLayout(dlg)
@@ -277,15 +364,36 @@ def _ask_date_range(parent=None):
         "Rows whose Firm VPD falls in this range are split and closed out.\n"
         "For a single date, set both pickers to the same day."))
     form = QFormLayout()
-    today = QDate.currentDate()
-    start_edit = QDateEdit(today.addDays(-6))
-    end_edit = QDateEdit(today)
+    start_edit = QDateEdit(QDate(start0.year, start0.month, start0.day))
+    end_edit = QDateEdit(QDate(end0.year, end0.month, end0.day))
     for edit in (start_edit, end_edit):
         edit.setCalendarPopup(True)
         edit.setDisplayFormat("M/d/yyyy")
     form.addRow("From (Firm VPD):", start_edit)
     form.addRow("Through:", end_edit)
     layout.addLayout(form)
+    if last is not None:
+        hint = QLabel(f"Last close-out: {_md(last[0])} - {_md(last[1])}")
+        hint.setEnabled(False)            # greyed: context, not a call to action
+        layout.addWidget(hint)
+    warn = QLabel()
+    warn.setObjectName("overlapWarning")
+    warn.setWordWrap(True)
+    warn.setStyleSheet("color: #D9822B; font-weight: bold;")
+    layout.addWidget(warn)
+
+    def chosen():
+        a, b = start_edit.date().toPython(), end_edit.date().toPython()
+        return (a, b) if a <= b else (b, a)
+
+    def refresh(*_):
+        note = _overlap_note(chosen(), last, name_last=False)
+        warn.setText(note or "")
+        warn.setVisible(bool(note))
+
+    start_edit.dateChanged.connect(refresh)
+    end_edit.dateChanged.connect(refresh)
+    refresh()
     buttons = QDialogButtonBox(
         QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
     buttons.accepted.connect(dlg.accept)
@@ -293,11 +401,7 @@ def _ask_date_range(parent=None):
     layout.addWidget(buttons)
     if dlg.exec() != QDialog.DialogCode.Accepted:
         return None
-    start = start_edit.date().toPython()
-    end = end_edit.date().toPython()
-    if start > end:
-        start, end = end, start
-    return start, end
+    return chosen()
 
 
 # ---------------------------------------------------------------------------------
@@ -430,6 +534,11 @@ def _pick_forecast_row(candidates, date_range, subgroups=None):
         blank, never matched to another partial's line. A BLANK one with no
         blank forecast line falls through to every line: in the real forecast
         the first partial is often left blank beside a "PARTIAL 2".
+        The mirror of that (v2.6.0, A.T. 2026-12-01): "PARTIAL 1" on the
+        pricing master with no "PARTIAL 1" line takes the forecast's BLANK
+        lines - L014 5CDAZR and S031 503785 both went out with no invoice on
+        11/20 because their first shipment's forecast line (61873 / 61815,
+        both shipped 11/20) carried no SubGroup at all.
       * two or more values (two partials closing out together) -> blank.
     Whatever is left is decided by `_pick_by_date`.
     """
@@ -442,6 +551,11 @@ def _pick_forecast_row(candidates, date_range, subgroups=None):
                 + ", ".join(sorted(s or "(blank)" for s in subgroups)))
         (want,) = subgroups
         same = [c for c in candidates if c.subgroup == want]
+        if not same and FIRST_PARTIAL_RE.fullmatch(want):
+            # v2.6.0: the forecast labels only the LATER shipments - the first
+            # one's SubGroup stays blank beside a "PARTIAL 2" - while the pricing
+            # master calls it "PARTIAL 1". So the blank line IS partial 1.
+            same = [c for c in candidates if not c.subgroup]
         if same:
             candidates = same
         elif want:
@@ -1256,10 +1370,16 @@ def run(params, progress_callback, cancel_event):
         return
 
     src = Path(src)
-    date_range = _ask_date_range()
+    last = _load_last_closeout()
+    date_range = _ask_date_range(last=last)
     if date_range is None:
         log("No date range chosen - nothing to do.")
         return
+    if last is not None:
+        log(f"Last close-out on this machine: {_md(last[0])} - {_md(last[1])}.")
+    overlap = _overlap_note(date_range, last)
+    if overlap:
+        log(f"WARNING: {overlap}")
     out_dir = src.parent / f"{src.stem} - Back Ups"
     progress_callback(5)
 
@@ -1277,6 +1397,7 @@ def run(params, progress_callback, cancel_event):
     if not written:                                # cancelled
         return
 
+    _save_last_closeout(date_range)    # only a run that wrote its files counts
     total = sum(n for _, n in written)
     progress_callback(100)
     log(f"Done. Wrote {len(written)} file(s), {total} data row(s) total, "
