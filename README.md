@@ -1,4 +1,4 @@
-# TechDeck v0.8.11 - Pick Your Steps
+# TechDeck v0.8.12 - Where You Left Off
 
 [![Tests](https://github.com/OzymandiasOne/TechDeck/actions/workflows/tests.yml/badge.svg)](https://github.com/OzymandiasOne/TechDeck/actions/workflows/tests.yml)
 
@@ -6,6 +6,39 @@
 for Electric Boat ASA manufacturing workflows
 to colleagues who can't run Python directly. No installs, no PATH changes - just run
 the `.exe`.
+
+---
+
+## What's New in v0.8.12 - Where You Left Off
+
+### 911 SSPO Invoicing Prep
+
+- The close-out dates now pick up where your last close-out left off: the From
+  date opens on the day after the last close-out you ran on that computer, so
+  nests you already closed out don't come out again. If the dates you pick
+  overlap your last close-out, an orange line under the dates tells you which
+  days were already closed out. The first run after this update doesn't know
+  your last close-out yet, so check the From date that one time.
+
+- "PARTIAL 1" on the pricing master now matches the first shipment on the
+  forecast, where the SubGroup is left blank. Those nests were coming out with
+  no invoice number.
+
+### 911 Setup
+
+Inspection Sheets would sometimes stop partway with a "'bool' object is not
+callable" error: Excel was busy for a moment and TechDeck didn't wait for it.
+TechDeck now waits for Excel (up to 30 seconds) instead of stopping. 922
+Kitting, 922 Production Packets, 911 SSPO Award Review, 911 Teams Cards and 911
+SSPO Invoicing Prep use Excel or Word too, and they now wait the same way.
+
+### 922 FormingFinder and Batch Auditor
+
+A part with "BEND?" in its PO notes is now treated as a question, not a bend:
+two flat plates on Batch 518 had "BEND?" typed on them and ended up in the
+forming binder and on Bent Plates. FormingFinder now names those parts in the
+console so you can change the note to BEND if the part really is formed. Batch
+Auditor's forming check now reads the note the same way.
 
 ---
 

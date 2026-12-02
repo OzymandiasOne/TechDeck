@@ -437,6 +437,18 @@ ENGINEERING = [
      "printed, and the operator is not sent looking for a packet that is "
      "already in the folder.",
      "Central fix in the shared toolkit; three 922 tools."),
+    ("Dec 2026", "Waiting Out a Busy Office Application", "Reliability",
+     "A tool driving the spreadsheet application could fail part-way, with "
+     "an error that named no cause, when the application was momentarily "
+     "busy with its own work. Each request was sent once and a busy refusal "
+     "was taken as final. The shared toolkit now starts the spreadsheet and "
+     "word processor through one route that waits and retries for up to 30 "
+     "seconds, and an automated check refuses a build in which any tool "
+     "starts one any other way.",
+     "A run is no longer lost to a few seconds of the spreadsheet being "
+     "busy, and the fault cannot return through a new tool.",
+     "Central fix in the shared toolkit; six tools that drive Office "
+     "applications."),
 ]
 
 # AUTOMATION TOOLS and ROADMAP are NOT upserted from here -- they are rebuilt
@@ -459,6 +471,29 @@ VERSION_RENAMES = {
 
 # ---- VERSION HISTORY  (version, date, type, deliverables, tools) ------------
 VERSION_ROWS = [
+    ("Beta 0.8.12", "Dec 2, 2026", "Fix",
+     "A floor-feedback release built from two diagnostic reports sent in by "
+     "invoicing staff. Invoice supplements: the close-out date range now "
+     "opens on the day after the last close-out run on that machine, where "
+     "it previously always opened on the last seven days; a mid-week run "
+     "therefore reached back over the previous close-out and split last "
+     "week's nests a second time. A range that overlaps the last close-out "
+     "is now flagged on screen with the days affected. A nest closing out "
+     "its first partial shipment now matches the forecast's first shipment "
+     "line, where it previously came out with no invoice number. 911 batch "
+     "setup: an inspection-sheet build could stop part-way when the "
+     "spreadsheet application was momentarily busy; the tool now waits for "
+     "it (up to 30 seconds) instead of failing, and the same wait was "
+     "applied centrally to every tool that drives the spreadsheet or word "
+     "processor, with an automated check that no tool starts one any other "
+     "way. Forming detection: a part note asking whether a plate is bent "
+     "('BEND?') was read as an instruction, which put two flat plates on a "
+     "batch's forming paperwork; it is now treated as a question and the "
+     "tool names the part so the note can be corrected, and the batch "
+     "audit counts bend notes the same way.",
+     "911 SSPO Invoicing Prep, 911 Setup, 922 FormingFinder, Batch "
+     "Auditor, 922 Kitting, 922 Production Packets, 911 SSPO Award Review, "
+     "911 Teams Cards"),
     ("Beta 0.8.11", "Nov 25, 2026", "Feature",
      "A floor-feedback release, built from requests sent in by planning and "
      "invoicing staff. 922 Production Packets now opens with the platform's "
@@ -1516,15 +1551,17 @@ GANTT_ROWS = [
     ("TechDeck 1.0 Platform (Tool Library & Per-Tool Updates)",
      GANTT_DEV, 0.15, "2026-09", "2027-03"),
     ("SECTION", "ENGINEERING & RELIABILITY PROGRAMS"),
+    # Waiting out a busy Office application (0.8.12, Dec 2).
     ("Reliability Hardening (OneDrive, Cancellation, Settings, Errors)",
-     GANTT_DONE, 1, "2026-06", "2026-09"),
+     GANTT_DONE, 1, "2026-06", "2026-12"),
     # Suite grew 1,312 -> 2,765 between Sep 1 and the 0.8.10 release.
     ("Automated Testing & Continuous Integration",
      GANTT_DONE, 1, "2026-07", "2026-11"),
     # Guarded publish script + verified backup + published-copy gates (Sep).
     ("Security & Publishing Controls", GANTT_DONE, 1, "2026-07", "2026-09"),
-    # Runtime-component, release-inventory (Sep) and shared-call (Oct) gates.
-    ("Build & Ship Quality Gates", GANTT_DONE, 1, "2026-06", "2026-10"),
+    # Runtime-component, release-inventory (Sep) and shared-call (Oct) gates;
+    # the frozen-build date component and Office start-up gates (0.8.12, Dec).
+    ("Build & Ship Quality Gates", GANTT_DONE, 1, "2026-06", "2026-12"),
     # Sleep-vs-freeze detection shipped 0.8.8 (Oct 21).
     ("Diagnostics & Supportability", GANTT_DONE, 1, "2026-06", "2026-10"),
     # Six more folder pickers (0.8.7.8), foreground prompts (0.8.7.9) - Oct.
@@ -1538,7 +1575,8 @@ GANTT_ROWS = [
     # Plate batches (0.8.7.4), verification sheet (0.8.7.7), program-file
     # collection and the forecast warning (0.8.8, Oct 21).
     # v2.6.0 (Part Description safeguard) was built Nov 19, shipped 0.8.11.
-    ("911 Setup", GANTT_DONE, 1, "2026-02", "2026-11"),
+    # v2.6.1 (waits for a busy Excel) shipped 0.8.12 (Dec 2).
+    ("911 Setup", GANTT_DONE, 1, "2026-02", "2026-12"),
     # Verified card creation (two-way integration) shipped 0.8.8.
     ("911 Teams Cards", GANTT_DONE, 1, "2026-07", "2026-10"),
     ("911 Batch Repeater", GANTT_DONE, 1, "2026-03", "2026-07"),
@@ -1550,8 +1588,9 @@ GANTT_ROWS = [
     ("911 LST Organizer", GANTT_DONE, 1, "2026-06", "2026-09"),
     ("911 Baked Beans Wild Ride (NC Pricing Consolidation)",
      GANTT_DONE, 1, "2026-07", "2026-07"),
-    # Partial shipments (0.8.7.8), narrow-date print fix (0.8.9, Nov 3).
-    ("911 SSPO Invoicing Prep", GANTT_DONE, 1, "2026-06", "2026-11"),
+    # Partial shipments (0.8.7.8), narrow-date print fix (0.8.9, Nov 3),
+    # close-out date memory + PARTIAL 1 match (0.8.12, Dec 2).
+    ("911 SSPO Invoicing Prep", GANTT_DONE, 1, "2026-06", "2026-12"),
     ("911 SSPO Award Review", GANTT_DONE, 1, "2026-06", "2026-07"),
     ("911 Data Extraction", GANTT_DONE, 1, "2026-02", "2026-04"),
     ("911 Data Organizer", GANTT_DONE, 1, "2026-02", "2026-07"),
@@ -1571,7 +1610,8 @@ GANTT_ROWS = [
     ("922 Pallet Stamper (Support)", GANTT_DONE, 1, "2026-02", "2027-01"),
     ("922 LST Organizer (Support + v3 Rebuild)",
      GANTT_DONE, 1, "2026-02", "2027-01"),
-    ("922 FormingFinder", GANTT_DONE, 1, "2026-04", "2026-10"),
+    # A questioned bend note (BEND?) is not a bend - shipped 0.8.12 (Dec 2).
+    ("922 FormingFinder", GANTT_DONE, 1, "2026-04", "2026-12"),
     # Material pull list cover shipped 0.8.10 (Nov 11).
     ("922 Kitting", GANTT_DONE, 1, "2026-04", "2026-11"),
     ("922 Difficulty Stamper", GANTT_DONE, 1, "2026-08", "2026-11"),
@@ -1593,7 +1633,8 @@ GANTT_ROWS = [
      GANTT_DONE, 1, "2026-02", "2026-09"),
     ("Sheet Metal Calculators", GANTT_DONE, 1, "2026-07", "2026-07"),
     ("MieTrak Tools (Hardware Code Generator)", GANTT_DONE, 1, "2026-09", "2026-09"),
-    ("Batch Auditor", GANTT_DONE, 1, "2026-05", "2026-06"),
+    # Bend-note count matches FormingFinder - shipped 0.8.12 (Dec 2).
+    ("Batch Auditor", GANTT_DONE, 1, "2026-05", "2026-12"),
     ("QA Gemba Analyzer", GANTT_DONE, 1, "2026-06", "2026-07"),
     ("QR Code Generator (Support)", GANTT_DONE, 1, "2026-02", "2027-01"),
     # Cancelled by management (his word, 2026-11-11). It stays on the chart
@@ -2025,6 +2066,27 @@ GANTT_TASKS = [
      "matching item and says so. 65 automated tests pass. The next stage is "
      "the write against a test copy of the ERP.",
      None),
+    ("922 Forming Detection - Questioned Bend Notes", "High", TASK_DONE,
+     "2026-11-30", "2026-11-30", 1, 1,
+     "A part note asking whether a plate is bent ('BEND?') was read as an "
+     "instruction, which put two flat plates on one batch's forming "
+     "paperwork. The note is now treated as a question; the tool names the "
+     "part so the note can be corrected, and the batch audit counts bend "
+     "notes the same way.",
+     "Checked read-only against the batch it was found on: only its two "
+     "truly formed parts are found. Shipped in 0.8.12.",
+     SUBJECT_TOOLS),
+    ("911 SSPO Invoicing Prep - Close-Out Date Memory", "High", TASK_DONE,
+     "2026-12-01", "2026-12-01", 1, 1,
+     "The close-out date range opens on the day after the last close-out "
+     "run on that machine, and a range that overlaps it is flagged with the "
+     "days affected. A nest closing out its first partial shipment now "
+     "matches the forecast's first shipment line.",
+     "From a diagnostic report sent in by invoicing staff: a mid-week run "
+     "had split the previous week's nests a second time. Shipped in 0.8.12.",
+     SUBJECT_TOOLS),
+    _eng_task("Waiting Out a Busy Office Application", "2026-12-02",
+              "2026-12-02"),
 ]
 
 
@@ -2328,4 +2390,44 @@ GANTT_NOTES = [
      "911 setup safeguards the inspection sheet's Part Description; the "
      "invoice date displays in the saved workbook.",
      "Live to the team. 2,891 automated tests green."),
+    ("2026-11-30", "A Question on a Part Note Was Read as a Bend", "Problem",
+     "On one 922 batch, 'BEND?' was typed on two flat plates to ask whether "
+     "they were bent. Forming detection matched the word and put both on "
+     "the forming paperwork, the sheet the kit paperwork marks FORMED from.",
+     "A note with a question mark is now a question. The tool names the "
+     "part so the note can be corrected, and a part that is truly formed is "
+     "still caught by its file name or its drawing. Shipped in 0.8.12."),
+    ("2026-12-01", "Close-Out Range Re-Covered the Previous Week", "Problem",
+     "The invoicing close-out always opened on the last seven days. A run "
+     "made mid-week reached back over the previous close-out, so last "
+     "week's nests were split a second time beside the new ones.",
+     "The range now opens the day after the last close-out on that machine, "
+     "and an overlap is flagged on screen. The first run after updating has "
+     "no saved close-out yet, so its start date is checked by hand once. "
+     "Shipped in 0.8.12."),
+    ("2026-12-02", "A Busy Spreadsheet Stopped an Inspection Build",
+     "Problem",
+     "A 911 batch setup stopped part-way through the inspection sheets with "
+     "an error that named no cause. The spreadsheet application had been "
+     "busy for a moment, and the tool took its refusal as final. Reproduced "
+     "on the development machine with a deliberately busy spreadsheet.",
+     "Every tool that drives the spreadsheet or word processor now waits up "
+     "to 30 seconds for it, through one shared route, and the build refuses "
+     "a tool that starts one any other way. Checked on a copy of the real "
+     "batch workbook: identical output. Shipped in 0.8.12."),
+    ("2026-12-02", "Build Machine Short of Memory", "Decision",
+     "The release build needs about 2 GB free and the development machine "
+     "has about that on a normal day: the endpoint security software holds "
+     "2 GB from start-up, and the file sync client holds up to 1.9 GB "
+     "because it syncs the whole shared document library (1.13 million "
+     "files). A restart does not help.",
+     "The build now pauses the file sync client for its own duration, "
+     "checks free memory before starting, and restarts the sync client on "
+     "every exit. No change was asked of IT."),
+    ("2026-12-02", "TechDeck v0.8.12 Release", "Milestone",
+     "Release cut and pushed live: the invoicing close-out picks up after "
+     "the last close-out and finds the first partial shipment's invoice "
+     "number; every tool that drives an Office application waits out a busy "
+     "one; forming detection treats a questioned bend note as a question.",
+     "Live to the team. 2,947 automated tests green."),
 ]
