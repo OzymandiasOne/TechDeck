@@ -486,3 +486,80 @@ def test_e14_the_whole_plugin_roster_is_clean():
         for line_no, what, _fix in C.find_max_path_risks(tree):
             offenders.append(f"{run_py.parent.name}:{line_no} {what}")
     assert offenders == []
+
+
+# ---------------------------------------------------------------- E17
+# pywintypes imports win32timezone from C the first time a COM call returns a
+# DATE; PyInstaller cannot see it. 911 SSPO Invoicing Prep's print-time ######
+# check died "No module named 'win32timezone'" on every nest, frozen exe only
+# (A.T.'s 11/25/2026 run).
+
+def test_e17_flags_pywin32_without_win32timezone():
+    errors: list[str] = []
+    C.check_lazy_companions(["win32com", "win32com.client", "pythoncom",
+                             "pywintypes"], errors)
+    assert len(errors) == 1 and "win32timezone" in errors[0]
+
+
+def test_e17_passes_with_the_companion():
+    errors: list[str] = []
+    C.check_lazy_companions(["pywintypes", "win32timezone"], errors)
+    assert errors == []
+
+
+def test_e17_silent_when_the_package_is_not_bundled():
+    errors: list[str] = []
+    C.check_lazy_companions(["openpyxl"], errors)
+    assert errors == []
+
+
+def test_e17_the_real_spec_is_clean():
+    hidden, _datas = C.parse_spec()
+    errors: list[str] = []
+    C.check_lazy_companions(hidden, errors)
+    assert errors == []
+
+
+# ---------------------------------------------------------------- E18
+# Office must start through sdk.start_office_app (busy-retry COM filter). A raw
+# DispatchEx let a busy Excel strip the type info off a Range, and 911 Setup
+# died "'bool' object is not callable" on rng.Copy() (P039, 2026-12-01).
+
+def _office(src: str) -> list[str]:
+    return [name for _line, name in
+            C.find_raw_office_dispatch(ast.parse(textwrap.dedent(src)))]
+
+
+def test_e18_flags_every_raw_dispatch_form():
+    assert _office("""
+        import win32com.client as win32
+        from win32com.client import Dispatch
+        a = win32.DispatchEx("Excel.Application")
+        b = win32.gencache.EnsureDispatch("Word.Application")
+        c = win32com.client.Dispatch("Excel.Application")
+        d = Dispatch("Excel.Application")
+    """) == ["DispatchEx", "EnsureDispatch", "Dispatch", "Dispatch"]
+
+
+def test_e18_the_sdk_route_passes():
+    assert _office("""
+        excel = sdk.start_office_app("Excel.Application")
+        word = sdk.start_office_app("Word.Application", early_bound=True)
+    """) == []
+
+
+def test_e18_main_guard_harness_is_skipped():
+    assert _office("""
+        if __name__ == "__main__":
+            import win32com.client
+            win32com.client.DispatchEx("Excel.Application")
+    """) == []
+
+
+def test_e18_the_whole_plugin_roster_is_clean():
+    offenders = []
+    for py in sorted((ROOT / "plugins").rglob("*.py")):
+        tree = ast.parse(py.read_text(encoding="utf-8"))
+        for line_no, name in C.find_raw_office_dispatch(tree):
+            offenders.append(f"{py.relative_to(ROOT)}:{line_no} {name}")
+    assert offenders == []

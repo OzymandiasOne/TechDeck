@@ -171,7 +171,7 @@ def halloween_active(settings=None) -> bool:
 
 # Application metadata
 APP_NAME = "TechDeck"
-APP_VERSION = "0.8.11"  # the Assistant pops out into a floating panel; 922 Production Packets opens with the steps window, totals each cutting list sheet and sorts the sheets; 911 Setup backs up the inspection sheet's Part Description; the invoice date shows in the invoice workbook
+APP_VERSION = "0.8.12"  # Invoicing Prep's close-out dates pick up after the last close-out and PARTIAL 1 matches the blank first shipment; 911 Setup and every Excel/Word app wait for a busy Office app; a BEND? note is a question in FormingFinder and Batch Auditor
 APP_RELEASE_NAME = "TechDeck Beta"
 CONFIG_VERSION = "1.0.0"
 

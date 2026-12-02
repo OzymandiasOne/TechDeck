@@ -184,7 +184,7 @@ def test_a_duplicate_slot_in_the_single_cell_layout_only_mirrors_slot_one(su):
     """'=D$17' aimed inside a two-row merge is dropped by COM without a word."""
     src = inspect.getsource(su._build_inspection_sheets_via_excel)
     single = src.index("mirror = new_sheet.Range(")
-    rebuild = src.index("xlPasteFormats = -4122")
+    rebuild = src.index('new_sheet.Range("D16:G17").Copy(new_sheet.Range(')
     assert single < rebuild, "the single-cell branch must leave before the rebuild"
     assert "continue" in src[single:rebuild]
     assert "'=IF(D$16=\"\",\"\",D$16)'" in src
@@ -208,3 +208,20 @@ def test_the_backups_notes_stay_quiet_unless_it_runs(su):
     src = inspect.getsource(su.run)
     assert "_part_descriptions(wb, nest_ws, backup_notes.append, plate)" in src
     assert "for note in backup_notes:" in src
+
+
+def test_a_duplicate_slot_is_rebuilt_in_one_excel_call(su):
+    """v2.6.1: slot 1 is copied onto each duplicate slot with ONE
+    Copy(Destination) call. The old Copy() + PasteSpecial + CutCopyMode took
+    three, and P039 died on the bare Copy() while Excel was busy."""
+    src = inspect.getsource(su._build_inspection_sheets_via_excel)
+    assert 'new_sheet.Range("D16:G17").Copy(new_sheet.Range(f"D{r}"))' in src
+    assert ".PasteSpecial(" not in src          # the comment may name it; no call
+    assert 'Range("D16:G17").Copy()' not in src
+
+
+def test_excel_starts_behind_the_busy_retry(su):
+    """Gate E18's rule, pinned where it bit: Excel is started by the SDK."""
+    src = inspect.getsource(su._build_inspection_sheets_via_excel)
+    assert 'sdk.start_office_app("Excel.Application")' in src
+    assert "DispatchEx" not in src

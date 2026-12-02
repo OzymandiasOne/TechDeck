@@ -6,7 +6,8 @@ three methods:
   1. Filename scan for "PLT F" / "BAR F" (DriveWorks appends " F" to a formed
      plate's filename, and - since flat bars are formed in-house - to a flat
      bar's when its Material State is "Formed")
-  2. PO workbook NOTES column containing "bend"
+  2. PO workbook NOTES column saying "bend" (a note with a "?" - "BEND?" -
+     is a question and is not taken)
   3. PDF content / spatial analysis for unlabeled formed parts
 
 Copies all discovered PDFs into Batch {n} - Documentation/Forming {n}/, merges
@@ -414,7 +415,8 @@ def _load_po_lookup(po_path: Path, log, po_rows=None, descs=None) -> dict:
     dual-material parts carry a formed PLATE and a ROD under one part number
     (Batch 485: H7441366-H417-3 = 262028653-50 plate + -48 rod). Row choice,
     in order:
-      1. a row whose NOTES say 'bend' (the PO told us outright);
+      1. a row whose NOTES say 'bend' (the PO told us outright - 'BEND?'
+         is a question and does not count);
       2. the row whose source-material description reads as FORMABLE (a plate
          via THK, or a flat bar via FLAT BAR) and not a ROD (OD) - a formed
          part is never a rod, so when the PO is silent the material type
@@ -442,8 +444,7 @@ def _load_po_lookup(po_path: Path, log, po_rows=None, descs=None) -> dict:
 
     lookup: dict[tuple[str, str], dict] = {}
     for key, rows in rows_by_key.items():
-        bend = [r for r in rows if r.get('NOTES')
-                and 'bend' in str(r['NOTES']).lower()]
+        bend = [r for r in rows if sdk.note_says_bend(r.get('NOTES'))]
         if bend:
             lookup[key] = bend[0]
             continue
@@ -575,15 +576,29 @@ def _resolve_method2_pdf(batch_path: Path, order: str, dypn: str, cancel_event=N
 
 
 def _method2(batch_path: Path, po_lookup: dict, log, cancel_event=None) -> dict[tuple[str, str], dict]:
-    """Find DYPNs where PO NOTES contain 'bend'; resolve each to a PDF on disk.
+    """Find DYPNs where PO NOTES say 'bend'; resolve each to a PDF on disk.
     po_lookup is already keyed by (ORDER, DYPN), so a part shared by two orders
-    resolves once per order."""
+    resolves once per order.
+
+    A note with a '?' ('BEND?') is a question, not an instruction, and is NOT
+    taken (Batch 518 - two flat plates went into the binder off it). It is
+    logged, and Methods 1 and 3 still catch the part if it really is formed."""
     found: dict[tuple[str, str], dict] = {}
+    seen_asks: set[tuple[str, str]] = set()
     for key, meta in po_lookup.items():
         if cancel_event is not None and cancel_event.is_set():
             break
         notes = meta.get('NOTES')
-        if not notes or 'bend' not in str(notes).lower():
+        if sdk.note_asks_bend(notes):
+            # The alias pass files one row under two keys - say it once.
+            ask = (str(meta.get('ORDER') or '').strip(), meta['DYPN'])
+            if ask not in seen_asks:
+                seen_asks.add(ask)
+                log(f"  Method 2: skipped {ask[1]} (order {ask[0] or '?'}) - "
+                    f"its note is a question ('{str(notes).strip()}'), not a "
+                    f"bend. Change the note to BEND if it is formed.")
+            continue
+        if not sdk.note_says_bend(notes):
             continue
         order = meta.get('ORDER')
         dypn = meta['DYPN']

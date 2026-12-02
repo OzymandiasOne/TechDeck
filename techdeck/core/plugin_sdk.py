@@ -1654,6 +1654,25 @@ def ppn_dypn(ppn, dypn) -> str:
     return f"{ppn}-{dypn.rsplit('-', 1)[1]}"
 
 
+def note_says_bend(note) -> bool:
+    """True when a PO NOTES cell TELLS us the part is bent ('BEND',
+    'H17-2 BEND'). A note with a '?' in it is somebody ASKING, not telling -
+    Batch 518 carried 'BEND?' on two flat plates (H7212585-H452-2/-3) and a
+    bare substring test filed both as formed: binder copies, Bent Plates rows,
+    and a FORMED stamp waiting in Kitting. Every reader of the NOTES column
+    uses this, so the apps cannot disagree about what counts."""
+    text = str(note or "").casefold()
+    return "bend" in text and "?" not in text
+
+
+def note_asks_bend(note) -> bool:
+    """True for the 'BEND?' kind of note - mentions a bend but as a question.
+    For logging what `note_says_bend` turned down, so nothing is dropped
+    silently."""
+    text = str(note or "").casefold()
+    return "bend" in text and "?" in text
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 922 tube materials + PO (QF-QU-09) reading
 #
@@ -2735,6 +2754,134 @@ def copy_resilient(src, dest, log=None):
         except OSError:
             culprit = src
         raise locked_file_error(culprit, exc) from exc
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Office over COM (Excel, Word)
+#
+# A busy Office app ("call rejected by callee") is not an error to give up on;
+# it means "ask again in a moment". COM only asks again if the CALLING thread
+# has an IMessageFilter registered, and pywin32 cannot register one, so we do
+# it here with ctypes. Without it the failure can be SILENT: pywin32 wraps each
+# object Excel hands back by asking it for its type info, and when that one
+# call is rejected it quietly builds a wrapper with no type info. On such a
+# wrapper `rng.Copy` RUNS Copy and returns True, so `rng.Copy()` dies as
+# "'bool' object is not callable" (911 Setup, LAPTOP-1AMLBK7B, 2026-12-01,
+# reproduced with a modal Excel). Every plugin starts Office through
+# `start_office_app`; gate E18.
+# ─────────────────────────────────────────────────────────────────────────────
+
+OFFICE_BUSY_RETRY_MS = 30_000   # keep asking a busy Office app this long...
+_OFFICE_RETRY_EVERY_MS = 200    # ...this far apart (>= 100 = wait, then retry)
+_office_busy_retries = 0        # calls that were retried (tests + diagnostics)
+
+
+def _office_retry_delay(elapsed_ms: int) -> int:
+    """IMessageFilter::RetryRejectedCall's answer: milliseconds to wait before
+    COM retries the rejected call, or 0xFFFFFFFF (-1) to give up and let the
+    call fail. Retried whatever the reject type: Office answers "busy" with
+    both SERVERCALL_RETRYLATER and SERVERCALL_REJECTED."""
+    if elapsed_ms >= OFFICE_BUSY_RETRY_MS:
+        return 0xFFFFFFFF
+    return _OFFICE_RETRY_EVERY_MS
+
+
+def _build_message_filter():
+    """A static IMessageFilter COM object, built once and never freed: its
+    AddRef/Release are no-ops, so COM can hold it on any number of threads."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                    ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+    def _iid(text):
+        g = _GUID()
+        ctypes.oledll.ole32.CLSIDFromString(ctypes.c_wchar_p(text), ctypes.byref(g))
+        return bytes(g)
+
+    known = {_iid("{00000000-0000-0000-C000-000000000046}"),    # IUnknown
+             _iid("{00000016-0000-0000-C000-000000000046}")}    # IMessageFilter
+    e_nointerface = -2147467262                                 # 0x80004002
+
+    qi_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
+                              ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))
+    ref_t = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+    incoming_t = ctypes.WINFUNCTYPE(wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                    ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p)
+    retry_t = ctypes.WINFUNCTYPE(wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+                                 wintypes.DWORD, wintypes.DWORD)
+    pending_t = ctypes.WINFUNCTYPE(wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+                                   wintypes.DWORD, wintypes.DWORD)
+
+    def query_interface(this, riid, ppv):
+        if bytes(riid.contents) in known:
+            ppv[0] = this
+            return 0
+        ppv[0] = None
+        return e_nointerface
+
+    def retry_rejected_call(this, callee, elapsed_ms, reject_type):
+        global _office_busy_retries
+        delay = _office_retry_delay(elapsed_ms)
+        if delay != 0xFFFFFFFF:
+            _office_busy_retries += 1
+        return delay
+
+    class _VTable(ctypes.Structure):
+        _fields_ = [("QueryInterface", qi_t), ("AddRef", ref_t), ("Release", ref_t),
+                    ("HandleInComingCall", incoming_t),
+                    ("RetryRejectedCall", retry_t), ("MessagePending", pending_t)]
+
+    class _Filter(ctypes.Structure):
+        _fields_ = [("lpVtbl", ctypes.POINTER(_VTable))]
+
+    vtable = _VTable(qi_t(query_interface), ref_t(lambda this: 1),
+                     ref_t(lambda this: 1),
+                     incoming_t(lambda *a: 0),       # SERVERCALL_ISHANDLED
+                     retry_t(retry_rejected_call),
+                     pending_t(lambda *a: 2))        # PENDINGMSG_WAITDEFPROCESS
+    # The vtable rides on the object so the callbacks live as long as it does.
+    obj = _Filter(ctypes.pointer(vtable))
+    obj._keep = vtable
+    return obj
+
+
+_message_filter = None
+
+
+def retry_when_office_busy() -> bool:
+    """Make COM calls from THIS thread wait out a busy Office app (up to
+    OFFICE_BUSY_RETRY_MS) instead of failing. Call after
+    pythoncom.CoInitialize(), on the thread that drives Office;
+    `start_office_app` does it for you. Safe to call again (it just
+    re-registers). False when it could not register (not an STA thread, COM
+    not initialised, not Windows): Office still works, just without the retry."""
+    global _message_filter
+    try:
+        import ctypes
+        if _message_filter is None:
+            _message_filter = _build_message_filter()
+        ctypes.oledll.ole32.CoRegisterMessageFilter(ctypes.byref(_message_filter), None)
+        return True
+    except Exception:
+        return False
+
+
+def start_office_app(prog_id: str = "Excel.Application", *, early_bound: bool = False):
+    """Start Excel or Word over COM, made safe for a busy app. THE way a plugin
+    starts Office (gate E18).
+
+    Call after pythoncom.CoInitialize() on the same thread, and Quit() the app
+    when done, exactly as before. Default: `DispatchEx`, a fresh, isolated,
+    late-bound instance that never touches a workbook the user has open.
+    `early_bound=True` uses gencache.EnsureDispatch (Word's cover pages)."""
+    import win32com.client
+    retry_when_office_busy()
+    if early_bound:
+        return win32com.client.gencache.EnsureDispatch(prog_id)
+    return win32com.client.DispatchEx(prog_id)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -113,6 +113,21 @@ Checks (E = error, fails the build; W = warning):
       user. When they drift, a user's report names a build that never existed
       and a bug lands against the wrong version (911 Inspection Dimensions
       shipped plugin.json 0.5.0 with VERSION = "0.4.0", 2026-09-01).
+  E17 a package that imports a COMPANION module from C on first use needs
+      that companion in hiddenimports whenever the package itself is there.
+      PyInstaller only follows Python import statements, so the companion is
+      left out, the build succeeds, and the frozen exe fails only when the
+      code path runs. pywintypes imports win32timezone the first time a COM
+      call hands back a DATE - so every Excel cell read that touched a date
+      died "No module named 'win32timezone'" (911 SSPO Invoicing Prep's
+      print-time ###### check, on every nest of A.T.'s 11/25/2026 run) while
+      the same code was fine in dev.
+  E18 a plugin starts Excel/Word only through sdk.start_office_app, never a raw
+      win32com Dispatch / DispatchEx / EnsureDispatch. The SDK registers a COM
+      message filter first, so a call Office rejects as busy is retried
+      instead of failing. Without it the failure is silent: pywin32 builds the
+      next object it hands back with no type info, and `rng.Copy()` then dies
+      as "'bool' object is not callable" (911 Setup, P039, 2026-12-01).
 
 Output is ASCII only (this runs from build.ps1).
 """
@@ -531,6 +546,52 @@ def check_runtime_string_imports(hidden: list[str], errors: list[str],
                 )
 
 
+# E17: companions a package imports from C on first use (Hard Rule 8)
+#
+# One entry per package whose compiled code imports another module by name at
+# runtime. If ANY trigger is in hiddenimports, `needs` must be too.
+_LAZY_COMPANIONS = (
+    {
+        "triggers": ("win32com", "win32com.client", "pythoncom", "pywintypes"),
+        "needs": "win32timezone",
+        "why": "pywintypes imports it from C the first time a COM call returns a "
+               "DATE - any Excel cell read that touches a date",
+    },
+)
+
+
+def check_lazy_companions(hidden: list[str], errors: list[str]) -> None:
+    """E17 - a C-imported companion must ride along with its package."""
+    for entry in _LAZY_COMPANIONS:
+        present = [t for t in entry["triggers"] if t in hidden]
+        if present and entry["needs"] not in hidden:
+            errors.append(
+                f"E17 TechDeck.spec hiddenimports has {', '.join(present)} but not "
+                f"'{entry['needs']}' - {entry['why']}, so PyInstaller never sees "
+                f"the import and the frozen exe dies \"No module named "
+                f"'{entry['needs']}'\" only when that code runs. Add it to "
+                f"hiddenimports (Hard Rule 8)."
+            )
+
+
+# E18: Office started without the SDK's busy-retry message filter.
+_RAW_OFFICE_DISPATCH = {"Dispatch", "DispatchEx", "EnsureDispatch",
+                        "DispatchWithEvents"}
+
+
+def find_raw_office_dispatch(tree: ast.AST) -> list[tuple[int, str]]:
+    """(line, name) of every win32com Dispatch-family call. A plugin starts
+    Office through sdk.start_office_app, which retries a busy Office app."""
+    hits: list[tuple[int, str]] = []
+    for node in _iter_calls_skipping_main(tree):
+        func = node.func
+        name = (func.attr if isinstance(func, ast.Attribute)
+                else func.id if isinstance(func, ast.Name) else None)
+        if name in _RAW_OFFICE_DISPATCH:
+            hits.append((node.lineno, name))
+    return sorted(hits)
+
+
 # ---------------------------------------------------------------- spec parsing
 
 def parse_spec() -> tuple[list[str], list[tuple[str, str]]]:
@@ -833,6 +894,16 @@ def check_plugin(plugin_dir: Path, available_fp: set[str], available_tp: set[str
                 f"(Hard Rule 14); use {fix}"
             )
 
+        # --- Office started without the busy-retry filter (E18)
+        for line_no, name in find_raw_office_dispatch(tree):
+            errors.append(
+                f"E18 {pid}: {rel}:{line_no} starts Office with a raw {name}() - "
+                f"a busy Excel/Word then fails the run, sometimes silently as "
+                f"\"'bool' object is not callable\"; use "
+                f"sdk.start_office_app(prog_id) (early_bound=True for "
+                f"EnsureDispatch), which retries while Office is busy"
+            )
+
         fp, tp, rel_count = extract_imports(py_file, "", module_map)
 
         # --- relative imports (E5)
@@ -1007,6 +1078,9 @@ def main() -> int:
 
     # E15 - submodules a package imports by runtime string
     check_runtime_string_imports(hidden, errors, warnings)
+
+    # E17 - companions a package imports from C on first use
+    check_lazy_companions(hidden, errors)
 
     module_map = build_module_map()
     reachable_fp, available_tp = compute_frozen_surface(module_map, hidden)

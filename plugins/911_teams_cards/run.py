@@ -589,7 +589,7 @@ def _write_schedule_statuses(path: Path, status_col: int, updates: list):
     excel = None
     wb = None
     try:
-        excel = win32com.client.DispatchEx("Excel.Application")
+        excel = sdk.start_office_app("Excel.Application")
         excel.Visible = False
         excel.DisplayAlerts = False
         excel.ScreenUpdating = False

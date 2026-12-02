@@ -2,7 +2,7 @@
   "id": "911_sspo_invoicing_prep",
   "name": "911 SSPO Invoicing Prep",
   "description": "Feed it the whole SSPO pricing master and pick a close-out date range: rows whose Firm VPD falls in the range are split into one workbook per Batch + Nest ('BATCH NEST Pricing Back Up.xlsx', each in its own 'BATCH NEST Invoicing Docs' folder) with an Invoice Supplement tab (PO/Line, invoice number and ship date from the Working Forecast List) printed to PDF as 'ASA Invoice No. XXXXX Supplement.pdf' once the nest has its PS/Inv number, plus two top-level weekly reports - 'D911 Workorder Close Outs' (cols A-Machine, Scheduling Group set to Closed) and the full 'D911 Workorder Material Status' listing. Each nest's pricing calcs ride along too: the shape calc folder zipped, the plate LINEAR INCH CALC workbook copied; a nest with neither is flagged.",
-  "version": "2.5.2",
+  "version": "2.6.0",
   "author": "Anthony Sieben",
   "family": "911",
   "details": {
@@ -12,11 +12,12 @@
       "Keep each nest's pricing calcs in its 911 QTDR nest folder: the shape calc-sheet folder (any name) or the plate 'LINEAR INCH CALC' workbook. The app finds the 911 QTDR folder on its own; set it in the settings only if it lives somewhere unusual."
     ],
     "how_it_works": [
-      "Pick the pricing workbook, then pick the close-out date range (it starts on the last 7 days; set both dates the same for a single day).",
+      "Pick the pricing workbook, then pick the close-out date range. It starts the day after your last close-out and runs through today, so last week's rows don't come back (the very first time, it starts on the last 7 days). If the dates you pick overlap your last close-out, it says so in orange. Set both dates the same for a single day.",
       "Rows whose Firm VPD falls in the range are the week's close-outs: the app splits them into one workbook per Batch + Nest.",
       "Each split gets a Pricing Back Up tab (with a total-per-work-order sum) and an ASA Invoice Supplement tab.",
       "It reads the PO / PO Line, PS/Inv and Ship Date from a temp copy of the forecast (never the live file) and links prices through, so a corrected price flows to the grand total.",
       "A nest with a PS/Inv number gets its Invoice Supplement sheet printed to PDF (through Excel). A nest with none gets a blank Invoice # and no PDF, and the run summary names it - fill the forecast in and re-run, or print that one by hand.",
+      "Partial shipments are matched by SubGroup. 'PARTIAL 1' on the pricing master matches the forecast line with a blank SubGroup, because the forecast only labels the later shipments.",
       "The Material Status listing covers every row in the file, not just the range.",
       "It also looks in the nest's own 911 QTDR folder for the pricing calcs: a folder of per-part calc sheets gets zipped, a 'LINEAR INCH CALC' workbook gets copied. A nest with neither is named in the summary so you can verify its calcs by hand; the rest of the run carries on."
     ],

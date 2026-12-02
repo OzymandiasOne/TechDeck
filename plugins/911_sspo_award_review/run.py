@@ -473,7 +473,7 @@ def build_dxf_index(iges_folder, log, cancel_event=None):
     return index, suspect, multilayer, empty
 
 
-VERSION = "2.8.0"
+VERSION = "2.8.1"
 
 # We reproduce EVERY batch-list column verbatim, in its native order, then
 # append our own generated columns after them. The batch list's own 'Material'
@@ -1807,7 +1807,7 @@ def add_real_pivots(out_path, data_headers, sheets_meta, log):
     pythoncom.CoInitialize()
     excel = None
     try:
-        excel = win32.DispatchEx("Excel.Application")
+        excel = sdk.start_office_app("Excel.Application")
         excel.Visible = False
         excel.DisplayAlerts = False
         # Dedicated, isolated instance (DispatchEx) -- kill the churn that makes
