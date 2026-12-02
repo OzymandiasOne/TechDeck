@@ -518,3 +518,48 @@ def test_e17_the_real_spec_is_clean():
     errors: list[str] = []
     C.check_lazy_companions(hidden, errors)
     assert errors == []
+
+
+# ---------------------------------------------------------------- E18
+# Office must start through sdk.start_office_app (busy-retry COM filter). A raw
+# DispatchEx let a busy Excel strip the type info off a Range, and 911 Setup
+# died "'bool' object is not callable" on rng.Copy() (P039, 2026-12-01).
+
+def _office(src: str) -> list[str]:
+    return [name for _line, name in
+            C.find_raw_office_dispatch(ast.parse(textwrap.dedent(src)))]
+
+
+def test_e18_flags_every_raw_dispatch_form():
+    assert _office("""
+        import win32com.client as win32
+        from win32com.client import Dispatch
+        a = win32.DispatchEx("Excel.Application")
+        b = win32.gencache.EnsureDispatch("Word.Application")
+        c = win32com.client.Dispatch("Excel.Application")
+        d = Dispatch("Excel.Application")
+    """) == ["DispatchEx", "EnsureDispatch", "Dispatch", "Dispatch"]
+
+
+def test_e18_the_sdk_route_passes():
+    assert _office("""
+        excel = sdk.start_office_app("Excel.Application")
+        word = sdk.start_office_app("Word.Application", early_bound=True)
+    """) == []
+
+
+def test_e18_main_guard_harness_is_skipped():
+    assert _office("""
+        if __name__ == "__main__":
+            import win32com.client
+            win32com.client.DispatchEx("Excel.Application")
+    """) == []
+
+
+def test_e18_the_whole_plugin_roster_is_clean():
+    offenders = []
+    for py in sorted((ROOT / "plugins").rglob("*.py")):
+        tree = ast.parse(py.read_text(encoding="utf-8"))
+        for line_no, name in C.find_raw_office_dispatch(tree):
+            offenders.append(f"{py.relative_to(ROOT)}:{line_no} {name}")
+    assert offenders == []

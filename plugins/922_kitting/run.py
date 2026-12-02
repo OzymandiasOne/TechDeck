@@ -743,7 +743,7 @@ def run(params: dict, progress_callback, cancel_event: threading.Event) -> None:
     pythoncom.CoInitialize()
     try:
         try:
-            excel = win32.DispatchEx("Excel.Application")
+            excel = sdk.start_office_app("Excel.Application")
         except Exception as exc:
             raise RuntimeError(f"Failed to launch Excel via COM: {exc}")
 

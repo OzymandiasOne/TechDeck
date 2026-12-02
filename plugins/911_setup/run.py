@@ -1831,7 +1831,7 @@ def _build_inspection_sheets_via_excel(workbook_path: Path, parts: list, log,
         sdk.copy_resilient(workbook_path, local_copy, log)  # hydrate + locked-open message
         log(f"  Staging via local temp: {local_copy}")
 
-        excel = win32com.client.DispatchEx("Excel.Application")
+        excel = sdk.start_office_app("Excel.Application")
         _silence(excel)
 
         wb = excel.Workbooks.Open(
@@ -1975,15 +1975,18 @@ def _build_inspection_sheets_via_excel(workbook_path: Path, parts: list, log,
                         mirror.Formula = '=IF(D$16="","",D$16)'
                         mirror.WrapText = True
                         continue
-                    xlPasteFormats = -4122
                     try:
                         new_sheet.Range(f"D{r}:G{r+1}").UnMerge()
                     except Exception:
                         pass
-                    # Copy slot 1's formatting (borders + the two 1-row merges)
-                    new_sheet.Range("D16:G17").Copy()
-                    new_sheet.Range(f"D{r}").PasteSpecial(Paste=xlPasteFormats)
-                    excel.CutCopyMode = False
+                    # Copy slot 1 (borders + the two 1-row merges) straight
+                    # onto this slot. v2.6.1: ONE call where Copy() +
+                    # PasteSpecial(formats) + CutCopyMode took three, each a
+                    # chance to catch Excel busy (P039 died on the Copy()).
+                    # Same sheet, cell for cell, on P039's 33 parts. It still
+                    # goes through the clipboard (Excel's own doing, tested);
+                    # the formulas it brings along are replaced just below.
+                    new_sheet.Range("D16:G17").Copy(new_sheet.Range(f"D{r}"))
                     # Guarantee the two 1-row merges regardless of paste behaviour
                     for rr in (r, r + 1):
                         try:

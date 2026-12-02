@@ -530,7 +530,7 @@ def cover_pdf(template: Path, dest: Path, batch_no, title, listing, materials,
     pythoncom.CoInitialize()
     word = None
     try:
-        word = win32.gencache.EnsureDispatch("Word.Application")
+        word = sdk.start_office_app("Word.Application", early_bound=True)
         word.Visible = False
         word.DisplayAlerts = False
         doc = word.Documents.Open(str(work), ReadOnly=True)

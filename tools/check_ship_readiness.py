@@ -122,6 +122,12 @@ Checks (E = error, fails the build; W = warning):
       died "No module named 'win32timezone'" (911 SSPO Invoicing Prep's
       print-time ###### check, on every nest of A.T.'s 11/25/2026 run) while
       the same code was fine in dev.
+  E18 a plugin starts Excel/Word only through sdk.start_office_app, never a raw
+      win32com Dispatch / DispatchEx / EnsureDispatch. The SDK registers a COM
+      message filter first, so a call Office rejects as busy is retried
+      instead of failing. Without it the failure is silent: pywin32 builds the
+      next object it hands back with no type info, and `rng.Copy()` then dies
+      as "'bool' object is not callable" (911 Setup, P039, 2026-12-01).
 
 Output is ASCII only (this runs from build.ps1).
 """
@@ -568,6 +574,24 @@ def check_lazy_companions(hidden: list[str], errors: list[str]) -> None:
             )
 
 
+# E18: Office started without the SDK's busy-retry message filter.
+_RAW_OFFICE_DISPATCH = {"Dispatch", "DispatchEx", "EnsureDispatch",
+                        "DispatchWithEvents"}
+
+
+def find_raw_office_dispatch(tree: ast.AST) -> list[tuple[int, str]]:
+    """(line, name) of every win32com Dispatch-family call. A plugin starts
+    Office through sdk.start_office_app, which retries a busy Office app."""
+    hits: list[tuple[int, str]] = []
+    for node in _iter_calls_skipping_main(tree):
+        func = node.func
+        name = (func.attr if isinstance(func, ast.Attribute)
+                else func.id if isinstance(func, ast.Name) else None)
+        if name in _RAW_OFFICE_DISPATCH:
+            hits.append((node.lineno, name))
+    return sorted(hits)
+
+
 # ---------------------------------------------------------------- spec parsing
 
 def parse_spec() -> tuple[list[str], list[tuple[str, str]]]:
@@ -868,6 +892,16 @@ def check_plugin(plugin_dir: Path, available_fp: set[str], available_tp: set[str
                 f"Windows fails it past 260 characters with a baffling "
                 f"'No such file or directory' on a folder that exists "
                 f"(Hard Rule 14); use {fix}"
+            )
+
+        # --- Office started without the busy-retry filter (E18)
+        for line_no, name in find_raw_office_dispatch(tree):
+            errors.append(
+                f"E18 {pid}: {rel}:{line_no} starts Office with a raw {name}() - "
+                f"a busy Excel/Word then fails the run, sometimes silently as "
+                f"\"'bool' object is not callable\"; use "
+                f"sdk.start_office_app(prog_id) (early_bound=True for "
+                f"EnsureDispatch), which retries while Office is busy"
             )
 
         fp, tp, rel_count = extract_imports(py_file, "", module_map)

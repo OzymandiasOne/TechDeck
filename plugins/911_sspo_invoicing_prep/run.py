@@ -849,7 +849,7 @@ class _SupplementPdfExporter:
             return False
         try:
             pythoncom.CoInitialize()
-            excel = win32.DispatchEx("Excel.Application")
+            excel = sdk.start_office_app("Excel.Application")
             excel.Visible = False
             excel.DisplayAlerts = False
             self._excel = excel
