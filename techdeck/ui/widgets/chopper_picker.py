@@ -262,7 +262,9 @@ class GunnerOverlay(QWidget):
         amb, self._ambient = self._ambient, None
         if amb is not None:
             try:
+                from techdeck.core.audio_manager import dispose
                 amb.stop()
+                dispose(amb)
             except Exception:
                 pass
 
