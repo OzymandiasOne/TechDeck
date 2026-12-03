@@ -76,7 +76,7 @@ assert _RS_SPEC is not None and _RS_SPEC.loader is not None
 rs = _ilu.module_from_spec(_RS_SPEC)
 _RS_SPEC.loader.exec_module(rs)
 
-VERSION = "1.15.1"
+VERSION = "1.16.0"
 
 PACKETS_FOLDER = "Production Packets"
 PACKETS_SUBFOLDER = "TechDeck Packets"   # our own folder; nothing to overwrite
@@ -1195,9 +1195,14 @@ def _step_two(params, settings, log, batch_no, batch_path, root_922,
     the Production Run folder, so re-binding one pallet after fixing its
     cover by hand does not write over the fix or touch the other binders.
 
+    The 1Ds are read out of the batch's own TechDeck Packets folder and nobody
+    is asked where they are (Carrie, 2026-12-03: "they'll always be in the
+    'TechDeck Packets' folder that TechDeck generates").
+
     Returns (run_dir, binders written, packets with a marked-up 1D, packets
     counted). The count covers every packet when the 1Ds are being marked
-    up, and only the pallets being bound when they are not.
+    up, and only the pallets being bound when they are not. Returns None,
+    with nothing written, when the 1Ds are wanted and there are none yet.
     """
     def on(key):
         return options is None or bool(options.get(key, True))
@@ -1227,16 +1232,13 @@ def _step_two(params, settings, log, batch_no, batch_path, root_922,
     # 1 - every 1D gets her notes and highlights
     marked = {}
     if do_1ds:
-        one_d = sdk.request_directory(
-            params, f"Pick the folder holding batch {batch_no}'s 1D PDFs",
-            str(packets_dir))
-        if one_d is None or cancel_event.is_set():
+        log(f"1Ds: {packets_dir}")
+        sheets = rs.match_1ds(packets_dir, packets, log, cancel_event)
+        if not sheets:
             return None
-        log(f"1Ds: {one_d}")
         progress_callback(20)
 
         bars = rs.read_tracker(root_922, batch_no, log)
-        sheets = rs.match_1ds(Path(one_d), packets, log)
         progress_callback(35)
 
         log("Marking up the 1Ds...")
@@ -1396,10 +1398,9 @@ def _dialog_groups() -> list:
 
     EVERYTHING starts ticked, step 2 and all five options under it
     (Anthony, 2026-11-23: "Have all of them on by default", then, on seeing
-    step 2 open unticked: "should be toggled by default right?"). The cost
-    is known and accepted: on a batch's FIRST run the 1Ds are not nested
-    yet, so step 2 has to be unticked there or it asks for a 1D folder that
-    does not exist. The window's subtext says so.
+    step 2 open unticked: "should be toggled by default right?"). That is
+    safe on a batch's FIRST run too: the 1Ds are not nested yet, so step 2
+    finds none and is skipped (v1.16.0).
 
     The window is deliberately NOT sticky (no remember_as): the two runs of
     a batch want different ticks, so "what I ticked last time" is the wrong
@@ -1446,8 +1447,8 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
         window_title="922 Production Packets",
         header="922 Production Packets - Select Steps",
         subtext=("Steps run top to bottom. Uncheck a step to skip it. Step 2 "
-                 "needs your nested 1Ds, so uncheck it on a batch's first "
-                 "run. Click its name to choose what it builds."),
+                 "is skipped until your 1Ds are in the TechDeck Packets "
+                 "folder. Click its name to choose what it builds."),
         run_button_text="Run Selected",
     )
     if choices is None:
@@ -1488,7 +1489,7 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
             params, settings, log, batch_no, batch_path, root_922,
             (lambda p: progress_callback(50 + p // 2)) if step_one
             else progress_callback,
-            cancel_event, binder_opts)
+            cancel_event, binder_opts, after_step_one=step_one)
         if not finished:
             return
 
@@ -1496,14 +1497,43 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
         console.safe_colored_log("Get out me swamp!", SWAMP_GREEN)
 
 
+def _say_nest_next(log):
+    """What has to happen between the two steps. The nesting is hers, and
+    nothing here can do it for her."""
+    log("")
+    log(f"NEXT: nest these materials into 1Ds and save one PDF per packet in "
+        f"the {PACKETS_SUBFOLDER} folder, named after it (1.1.pdf, SAW.2.pdf). "
+        f"Then run this again with 'Build the production run binders' "
+        f"selected.")
+
+
 def _run_step_two(params, settings, log, batch_no, batch_path, root_922,
-                  progress_callback, cancel_event, options=None) -> bool:
-    """Step 2 and what the run says about it. False = the user backed out."""
+                  progress_callback, cancel_event, options=None,
+                  after_step_one=False) -> bool:
+    """Step 2 and what the run says about it. False = the user backed out.
+
+    No 1Ds yet is the normal end of a batch's first run, so behind step 1 it
+    is a skip. With step 2 alone it is the whole run failing to do what was
+    asked, so that one stops with an error.
+    """
     log("Step 2: the production run binders")
     done = _step_two(params, settings, log, batch_no, batch_path,
                      root_922, progress_callback, cancel_event, options)
-    if done is None or cancel_event.is_set():
+    if cancel_event.is_set():
         return False
+    if done is None:
+        if not after_step_one:
+            raise sdk.UserFacingError(
+                f"There are no 1Ds for batch {batch_no} in its "
+                f"{PACKETS_SUBFOLDER} folder.",
+                "Nest the materials and save one PDF per packet in that "
+                "folder, named after it (1.1.pdf, SAW.2.pdf). Then run this "
+                "again.")
+        log(f"Step 2 skipped: there are no 1Ds in the {PACKETS_SUBFOLDER} "
+            f"folder yet.")
+        _say_nest_next(log)
+        progress_callback(100)
+        return True
     run_dir, written, marked, total = done
     log(f"{marked} of {total} packet(s) have a marked-up 1D, "
         f"{len(written)} binder(s) built")
@@ -1512,9 +1542,9 @@ def _run_step_two(params, settings, log, batch_no, batch_path, root_922,
             params,
             f"{total - marked} source material(s) have no 1D, so they are "
             f"missing from their binder.",
-            "The console names each one. Nest them, put the PDFs in the "
-            "same folder named after their packet (1.1.pdf, SAW.2.pdf) "
-            "and run this again.")
+            f"The console names each one. Nest them, put the PDFs in the "
+            f"{PACKETS_SUBFOLDER} folder named after their packet (1.1.pdf, "
+            f"SAW.2.pdf) and run this again.")
         sdk.set_run_outcome(
             params, sdk.RUN_OUTCOME_PARTIAL,
             f"{total - marked} material(s) have no 1D - see the console")
@@ -1670,10 +1700,6 @@ def _step_one(params, log, batch_no, batch_path, root_922, progress_callback,
     sdk.link_output(params, "Open the Production Packets report", str(report),
                     prefix="[REPORT]")
 
-    # step 1 ends by saying what has to happen before step 2 can run - the
-    # nesting in between is hers, and nothing here can do it for her
+    # step 1 ends by saying what has to happen before step 2 can run
     if not more_to_come:
-        log("")
-        log("NEXT: nest these materials into 1Ds, save one PDF per packet "
-            "named after it (1.1.pdf, SAW.2.pdf), then run this again with "
-            "'Build the production run binders' selected.")
+        _say_nest_next(log)

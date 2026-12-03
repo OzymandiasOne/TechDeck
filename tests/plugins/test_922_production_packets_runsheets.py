@@ -109,9 +109,11 @@ def test_a_blank_row_does_not_end_the_sheet(rs, tmp_path):
 # ──────────────────────────────────────────────── marking up a 1D sheet
 
 def _one_d(path, material):
-    """A stand-in 1D carrying the three things `annotate` anchors on."""
+    """A stand-in 1D carrying the nester's title and the three things
+    `annotate` anchors on."""
     doc = fitz.open()
     page = doc.new_page(width=612, height=792)
+    page.insert_text((20, 40), "Cutting Pattern Diagram", fontsize=12)
     page.insert_text((20, 60), material, fontsize=12)
     page.insert_text((20, 120), "Cut From Bars :  218002867 ~", fontsize=10)
     page.insert_text((176, 120), "Bar Length :  140", fontsize=10)
@@ -383,10 +385,58 @@ def test_a_renamed_1d_is_matched_on_its_material_line(rs, tmp_path):
 
 
 def test_a_packet_with_no_1d_is_named(rs, tmp_path):
-    packets = {"2.3": {"material": "HSS 2.0 X 2.0 X 0.188 NOM"}}
+    packets = {"1.1": {"material": "HSS 3.5 X 3.5 X 0.25 NOM"},
+               "2.3": {"material": "HSS 2.0 X 2.0 X 0.188 NOM"}}
+    _one_d(tmp_path / "1.1.pdf", packets["1.1"]["material"])
+    said = []
+    assert sorted(rs.match_1ds(tmp_path, packets, said.append)) == ["1.1"]
+    assert any("no 1D for packet 2.3" in m for m in said), said
+
+
+def _drawing_binder(path, material):
+    """What step 1 writes beside the 1Ds: a drawing, with a material line."""
+    doc = fitz.open()
+    page = doc.new_page(width=792, height=612)
+    page.insert_text((20, 60), material, fontsize=12)
+    page.insert_text((20, 120), "APPROVED FOR MANUFACTURING", fontsize=10)
+    doc.save(str(path))
+    doc.close()
+
+
+def test_a_drawing_binder_is_never_taken_for_a_1d(rs, tmp_path):
+    """The 1Ds are saved in the folder step 1 keeps its drawing binders in,
+    and a drawing prints the same `HSS ...` line. Before the 1Ds are nested,
+    matching on that line alone would bind 20 pages of drawings as a 1D."""
+    packets = {"1.1": {"material": "HSS 3.5 X 3.5 X 0.25 NOM"}}
+    _drawing_binder(tmp_path / "1.1_3.5 SQ X 0.25.pdf",
+                    "HSS 3.5 X 3.5 X 0.25 NOM")
     said = []
     assert rs.match_1ds(tmp_path, packets, said.append) == {}
-    assert any("no 1D for packet 2.3" in m for m in said), said
+    assert said == [], "not nested yet is the caller's one line, not a list"
+
+
+def test_the_drawing_binders_are_not_complained_about(rs, tmp_path):
+    packets = {"1.1": {"material": "HSS 3.5 X 3.5 X 0.25 NOM"}}
+    _one_d(tmp_path / "1.1.pdf", packets["1.1"]["material"])
+    _drawing_binder(tmp_path / "1.1_3.5 SQ X 0.25.pdf",
+                    "HSS 3.5 X 3.5 X 0.25 NOM")
+    said = []
+    assert rs.match_1ds(tmp_path, packets, said.append)["1.1"].name == "1.1.pdf"
+    assert said == []
+
+
+def test_a_1d_that_belongs_to_no_packet_is_still_named(rs, tmp_path):
+    packets = {"1.1": {"material": "HSS 3.5 X 3.5 X 0.25 NOM"}}
+    _one_d(tmp_path / "1.1.pdf", packets["1.1"]["material"])
+    _one_d(tmp_path / "SAW.pdf", "HSS 6.0 X 6.0 X 0.50 NOM (SAW CUT)")
+    said = []
+    rs.match_1ds(tmp_path, packets, said.append)
+    assert any("SAW.pdf does not match" in m for m in said), said
+
+
+def test_a_batch_with_no_packets_folder_has_no_1ds(rs, tmp_path):
+    assert rs.match_1ds(tmp_path / "nope", {"1.1": {"material": "HSS"}},
+                        lambda *_a: None) == {}
 
 
 def test_packets_sort_by_number_not_by_text(rs):
