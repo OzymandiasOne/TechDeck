@@ -69,7 +69,8 @@ TREE_STAGE_FULL = 5
 TREE_PLACEMENT = {1: (26, -12), 2: (30, -13), 3: (28, -6), 4: (28, -7), 5: (26, -8)}
 
 # Backgrounds that read as night — the moon shows instead of the sun.
-NIGHT_BACKGROUNDS = {"sLibraryBG_7.png"}   # Starry Night
+NIGHT_BACKGROUNDS = {"sLibraryBG_7.png",    # Starry Night
+                     "sLibraryBG_8.png"}    # Fireworks
 
 # Where each owned furniture item sits in the house, keyed by its Emporium
 # catalog id -> (native_x, native_y) top-left. Bought items appear at their spot;
