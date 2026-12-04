@@ -131,7 +131,8 @@ def test_folder_picking_plugins_all_declare_it():
     Sentry-compatible — that's the whole promise of the gadget."""
     expected = {
         "902_dxf_prep", "911_baked_beans_wild_ride", "911_batch_repeater",
-        "911_lst_organizer", "911_sspo_award_review", "911_sspo_invoicing_prep",
+        "911_lst_organizer", "911_plate_times", "911_sspo_award_review",
+        "911_sspo_invoicing_prep",
         "922_setup", "customer_dxf_analysis", "qr_code_generator",
     }
     declared = set()

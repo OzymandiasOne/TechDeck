@@ -107,6 +107,12 @@ TOOL_SECTIONS = [
    "from the packet PDFs, and outputs a costing workbook with a pivot summary, "
    "a receiving length requirement sheet and a forecast input sheet.",
    "Active", "0.8.6"),
+  ("911 Plate Times",
+   "Estimates plate-cutting hours for jobs that arrive without a batch list.",
+   "Finds every nest package in a job folder, counts a nest once however many "
+   "copies are on file, and applies the same measured throughput as the award "
+   "review, so both tools give one answer for a nest.",
+   "Active", "0.8.13"),
  ]),
  ("922 QTDR PALLET PACKAGE WORKFLOW", [
   ("922 Setup",

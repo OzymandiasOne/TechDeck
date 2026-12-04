@@ -1592,6 +1592,7 @@ GANTT_ROWS = [
     # close-out date memory + PARTIAL 1 match (0.8.12, Dec 2).
     ("911 SSPO Invoicing Prep", GANTT_DONE, 1, "2026-06", "2026-12"),
     ("911 SSPO Award Review", GANTT_DONE, 1, "2026-06", "2026-07"),
+    ("911 Plate Times", GANTT_DONE, 1, "2026-12", "2026-12"),
     ("911 Data Extraction", GANTT_DONE, 1, "2026-02", "2026-04"),
     ("911 Data Organizer", GANTT_DONE, 1, "2026-02", "2026-07"),
     # Shipped 0.8.7.1, corrected and validated through 0.8.7.2.1; only field
@@ -2087,6 +2088,14 @@ GANTT_TASKS = [
      SUBJECT_TOOLS),
     _eng_task("Waiting Out a Busy Office Application", "2026-12-02",
               "2026-12-02"),
+    ("911 Plate Times", "Normal", TASK_DONE, "2026-12-04", "2026-12-04", 1, 1,
+     "New tool: plate-cutting hours from the nest packages alone, for "
+     "customers who send no batch list. Same throughput basis and workbook "
+     "columns as the award review; columns only a batch list can fill are "
+     "left empty.",
+     "Checked against 141 real nest packages, and against one award where "
+     "both tools gave the same hours. Ships in 0.8.13.",
+     SUBJECT_TOOLS),
 ]
 
 
