@@ -473,7 +473,7 @@ def build_dxf_index(iges_folder, log, cancel_event=None):
     return index, suspect, multilayer, empty
 
 
-VERSION = "2.8.1"
+VERSION = "2.8.2"
 
 # We reproduce EVERY batch-list column verbatim, in its native order, then
 # append our own generated columns after them. The batch list's own 'Material'
@@ -1907,7 +1907,12 @@ def add_real_pivots(out_path, data_headers, sheets_meta, log):
             # want. RowGrand would add a redundant rightmost total column.
             pt.ColumnGrand = True
             pt.RowGrand = False
+            # Left on, Excel fits the sheet's columns to the pivot, and "Parts"
+            # squeezes the Work Order column above it too thin to read.
+            pt.HasAutoFormat = False
             pt.ManualUpdate = False   # one recalc/re-layout, now that we're done
+            for c in range(1, 5):     # the pivot's own four columns
+                ws.Columns(c).ColumnWidth = max(ws.Columns(c).ColumnWidth, 14)
         wb.Save()
         wb.Close(SaveChanges=True)
         log("  Added real Excel PivotTables (per nest -> Parts + Cut Time "
