@@ -621,6 +621,36 @@ def throughput_estimate(thickness, ppn_qty):
     }
 
 
+def plate_time_cells(thickness, qty):
+    """(columns, note) for one plate row's throughput estimate, or None when
+    the thickness is unknown.
+
+    Progressive rounding: each cell is derived from the previous ROUNDED cell
+    so the printed Equation reproduces every column exactly (Est Min/PC x Qty
+    == Est Min/WO, etc.). 911 Plate Times writes the same columns through this
+    function, so the two apps cannot quote different times for one nest.
+    """
+    est = throughput_estimate(thickness, qty)
+    if est is None:
+        return None
+    mpc = round(est["min_pc"], 2)
+    mwo = round(mpc * qty, 2)
+    hours = round(mwo / 60.0, 4)
+    return {
+        "Pcs/Hr": est["pcs_hr"],
+        "Est Min/PC": mpc,
+        "Est Min/WO": mwo,
+        "Est Cut Hours": hours,
+        "Equation": (
+            f"Est Min/PC = 60 / Pcs-Hr = "
+            f"60 / {_eqnum(est['pcs_hr'])} = {_eqnum(mpc)} min   |   "
+            f"Est Min/WO = Est Min/PC x Qty = "
+            f"{_eqnum(mpc)} x {_eqnum(qty)} = {_eqnum(mwo)} min   |   "
+            f"Est Cut Hours = Est Min/WO / 60 = "
+            f"{_eqnum(mwo)} / 60 = {hours:.3f} hr"),
+    }, est["pph_note"]
+
+
 def plate_cut_estimate(linear_in_pc, thickness, ppn_qty):
     """Linear-inch cut-time estimate for a plate row that resolved a DXF.
 
@@ -994,14 +1024,6 @@ def _material_size_type(pages):
 def parse_nest_pdf(pdf_path: Path) -> dict:
     """Parse a nest packet PDF. Returns a dict of extracted fields (any may be
     None). Thickness is the only field the calculation needs."""
-    out = {"thickness": None, "pieces": None, "material": None,
-           "stock_l": None, "stock_w": None, "mil_spec": None,
-           "plate_weight": None, "process": None, "mt_material": None,
-           "sheet_length": None, "sheet_width": None,
-           "batch_lengths": None, "summary_malformed": False,
-           "mat_size": None, "mat_type": None,
-           "orders": None, "source_code": None,
-           "machine": None, "fuel": None}
     sdk.ensure_local(pdf_path)  # OneDrive placeholder -> download first (Hard Rule 13)
     doc = fitz.open(sdk.long_path(pdf_path))
     try:
@@ -1011,6 +1033,20 @@ def parse_nest_pdf(pdf_path: Path) -> dict:
         words1 = doc[0].get_text("words") if doc.page_count else []
     finally:
         doc.close()
+    return parse_nest_pages(pages, words1)
+
+
+def parse_nest_pages(pages, words1) -> dict:
+    """`parse_nest_pdf` for one packet's page texts, plus the word boxes of its
+    first page."""
+    out = {"thickness": None, "pieces": None, "material": None,
+           "stock_l": None, "stock_w": None, "mil_spec": None,
+           "plate_weight": None, "process": None, "mt_material": None,
+           "sheet_length": None, "sheet_width": None,
+           "batch_lengths": None, "summary_malformed": False,
+           "mat_size": None, "mat_type": None,
+           "orders": None, "source_code": None,
+           "machine": None, "fuel": None}
     full = "\n".join(pages)
     page1 = pages[0] if pages else ""
 
@@ -2176,7 +2212,7 @@ def run(params: dict, progress_callback, cancel_event):
             li_pc = dxf_index.get(wo)
             bevel = _is_bevel(scope)
             is_shape = _desc_is_shape_form(row.get("DESCRIPTION"))
-            est = None if is_shape else throughput_estimate(thickness, ppn)
+            est = None if is_shape else plate_time_cells(thickness, ppn)
             est_li = plate_cut_estimate(li_pc, thickness, ppn)
 
             out_row = {}
@@ -2256,27 +2292,11 @@ def run(params: dict, progress_callback, cancel_event):
                     flags.append("no DXF match - no LI reference")
 
             if est is not None:
-                # Primary estimate: pieces/hour band. Progressive rounding:
-                # each cell is derived from the previous ROUNDED cell so the
-                # printed Equation reproduces every column exactly
-                # (Est Min/PC x Qty == Est Min/WO, etc.).
-                mpc_disp = round(est["min_pc"], 2)
-                mwo_disp = round(mpc_disp * ppn, 2)
-                hours_disp = round(mwo_disp / 60.0, 4)
-                out_row["Pcs/Hr"] = est["pcs_hr"]
-                out_row["Est Min/PC"] = mpc_disp
-                out_row["Est Min/WO"] = mwo_disp
-                out_row["Est Cut Hours"] = hours_disp
-                out_row["Equation"] = (
-                    f"Est Min/PC = 60 / Pcs-Hr = "
-                    f"60 / {_eqnum(est['pcs_hr'])} = {_eqnum(mpc_disp)} min   |   "
-                    f"Est Min/WO = Est Min/PC x Qty = "
-                    f"{_eqnum(mpc_disp)} x {_eqnum(ppn)} = {_eqnum(mwo_disp)} min   |   "
-                    f"Est Cut Hours = Est Min/WO / 60 = "
-                    f"{_eqnum(mwo_disp)} / 60 = {hours_disp:.3f} hr"
-                )
-                if est["pph_note"]:
-                    flags.append(est["pph_note"])
+                # Primary estimate: pieces/hour band.
+                cells, pph_note = est
+                out_row.update(cells)
+                if pph_note:
+                    flags.append(pph_note)
             else:
                 # Structural shape (legacy band estimate), or thickness unknown.
                 est_hr, factor, _bevel = row_estimate_hours(thickness, ppn, scope)
