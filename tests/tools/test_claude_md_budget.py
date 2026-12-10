@@ -16,7 +16,6 @@ path, because publishing STRIPS CLAUDE.md from the public mirror - reading it
 directly turned public main red on the v0.8.7.3 push. See tests/conftest.py.
 """
 import json
-import re
 from pathlib import Path
 
 # Ratchet DOWN as sections are extracted; never up. Raising this number is the
@@ -24,7 +23,10 @@ from pathlib import Path
 # move to docs/?", not "what should this number be?".
 # 2026-09-18: 20k -> 18k. The roster table moved to docs/PLUGINS.md and two
 # plugin-authoring paragraphs became pointers to the techdeck-plugin skill.
-BUDGET = 18_000
+# 2026-12-10: 18k -> 13k. /doctor pass: the plugin id list (derivable from
+# plugins/), the skill rows (skills load from their own descriptions) and Doc
+# Governance (now in the techdeck-docsync skill) left the file.
+BUDGET = 13_000
 
 PLUGINS_DIR = Path(__file__).resolve().parents[2] / "plugins"
 
@@ -42,25 +44,9 @@ def test_claude_md_is_within_budget(private_doc):
         f"{size - BUDGET:,}.\n"
         f"Do NOT raise BUDGET and do NOT trim words. Extract the heaviest "
         f"section into the doc that owns it and leave a one-line pointer - the "
-        f"routing table is in CLAUDE.md's 'Doc Governance' section. Detail about "
+        f"routing table is in the techdeck-docsync skill ('Doc governance'). Detail about "
         f"one plugin goes to docs/plugins/<id>.md; the story behind a rule goes to "
         f"LESSONS_LEARNED.md; a procedure goes to the matching skill.")
-
-
-def test_guide_id_list_matches_the_plugins_folder(private_doc):
-    """The guide lists plugin IDS only (the one-line roster moved to
-    docs/PLUGINS.md on 2026-09-18). A list nobody checks goes stale the first
-    time a plugin is added, so it is checked against the real plugins/ tree,
-    both ways."""
-    text = private_doc("CLAUDE.md").read_text(encoding="utf-8")
-    start = text.index("## Installed Plugins")
-    end = text.index("## Corporate Environment Notes")
-    listed = set(re.findall(r"`([a-z0-9_]+)`", text[start:end]))
-    real = _real_plugin_ids()
-    assert listed == real, (
-        "CLAUDE.md 'Installed Plugins' is out of step with plugins/:\n"
-        f"  in plugins/ but not listed: {sorted(real - listed)}\n"
-        f"  listed but not in plugins/: {sorted(listed - real)}")
 
 
 def test_roster_rows_stay_one_liners(private_doc):
