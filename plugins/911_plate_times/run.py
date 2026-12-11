@@ -53,10 +53,13 @@ _NEST_RE = re.compile(r"([A-Z0-9]+)\s*\n\s*SUMMARY OF NEST\s+[A-Z0-9]+", re.I)
 
 # ── finding the packages ────────────────────────────────────────────────────
 
-def _pdfs_under(root: Path, cancel_event=None):
+def _pdfs_under(root: Path, cancel_event=None, closed=None):
     """Every PDF under `root`. Each folder is opened through sdk.long_path: a
     plain walk quietly skips a folder past Windows' 260-character cap, and a
-    skipped package is a total that comes out too low."""
+    skipped package is a total that comes out too low.
+
+    A subfolder that will not open (no access, a broken cloud folder) goes on
+    `closed` so the run can say so; the picked folder itself is an error."""
     def stop(error):
         raise error
 
@@ -64,14 +67,31 @@ def _pdfs_under(root: Path, cancel_event=None):
     while stack:
         sdk.raise_if_cancelled(cancel_event)
         folder = stack.pop()
-        _top, dirs, files = next(os.walk(sdk.long_path(folder), onerror=stop))
+        try:
+            _top, dirs, files = next(
+                os.walk(sdk.long_path(folder), onerror=stop))
+        except OSError as e:
+            if folder == root:
+                raise sdk.UserFacingError(
+                    f"The folder '{root.name}' could not be opened ({e}).",
+                    "Check that you can open it in File Explorer, then run "
+                    "again.")
+            if closed is not None:
+                closed.append(folder)
+            continue
         stack += [folder / d for d in dirs]
         yield from (folder / f for f in files if f.lower().endswith(".pdf"))
 
 
+_WORDS = re.compile(r"[\s_]+")
+
+
 def _named_like_a_package(pdf: Path) -> bool:
-    return ("nest" in pdf.stem.lower() or "nest" in pdf.parent.name.lower()
-            or sdk.is_nest_id(pdf.stem.upper()))
+    """'nest' or 'package' in the file or folder name, or a nest number in
+    the file name ('N5HABBXS rev.pdf')."""
+    names = (pdf.stem.lower(), pdf.parent.name.lower())
+    return (any(w in n for n in names for w in ("nest", "package"))
+            or any(sdk.is_nest_id(t) for t in _WORDS.split(pdf.stem)))
 
 
 def _is_retired(pdf: Path, root: Path) -> bool:
@@ -110,11 +130,15 @@ def read_packages(pdf: Path, award, log=None) -> list[dict]:
         starts = [i for i, t in enumerate(pages) if _is_front_page(t)]
         words = {i: doc[i].get_text("words") for i in starts}
     found = []
-    for start, end in zip(starts, starts[1:] + [len(pages)]):
+    for n, (start, end) in enumerate(zip(starts, starts[1:] + [len(pages)])):
         chunk = pages[start:end]
         data = award.parse_nest_pages(chunk, words[start])
         nest, parts = nest_lines(chunk, award.WO_RE)
-        found.append({"nest": nest or pdf.stem, "parts": parts, "data": data,
+        # No nest number found: name it after the file. Two packages of one
+        # file must not share that name, or one is dropped as a copy.
+        stand_in = pdf.stem if len(starts) == 1 else (
+            f"{pdf.stem} ({n + 1} of {len(starts)})")
+        found.append({"nest": nest or stand_in, "parts": parts, "data": data,
                       "pdf": pdf})
     return found
 
@@ -174,8 +198,12 @@ def build_rows(pkg: dict, job: str, award) -> list[dict]:
         flags.append("not a plate - no plate time")
     elif thickness is None:
         flags.append("no thickness")
-    if not parts:
-        parts = [(None, data["pieces"] or 0, None)]
+    if not parts and data["pieces"] is None:
+        thickness = None                     # nothing to time
+        parts = [(None, None, None)]
+        flags.append("no parts list and no piece count - no time")
+    elif not parts:
+        parts = [(None, data["pieces"], None)]
         flags.append("no parts list - piece count is from the front page")
     elif data["pieces"] not in (None, sum(q for _p, q, _w in parts)):
         flags.append(f"front page says {data['pieces']} pieces")
@@ -248,9 +276,12 @@ def run(params: dict, progress_callback, cancel_event):
     root = Path(picked)
     log(f"Folder: {root}")
 
-    pdfs, retired = [], []
-    for pdf in _pdfs_under(root, cancel_event):
+    pdfs, retired, closed = [], [], []
+    for pdf in _pdfs_under(root, cancel_event, closed):
         (retired if _is_retired(pdf, root) else pdfs).append(pdf)
+    for folder in closed:
+        log(f"  Could not open folder {folder.name} - anything in it is not "
+            f"counted")
     for pdf in retired:
         if _named_like_a_package(pdf):
             log(f"  Skipped (obsolete or archived): {pdf.name}")
@@ -264,17 +295,19 @@ def run(params: dict, progress_callback, cancel_event):
         if packages:
             break
         prefetch = sdk.prefetch_paths(batch, cancel_event=cancel_event)
-        for i, pdf in enumerate(batch):
-            sdk.raise_if_cancelled(cancel_event)
-            try:
-                packages += read_packages(pdf, award, log)
-            except sdk.UserFacingError:
-                raise
-            except Exception as e:
-                unreadable.append(pdf)
-                log(f"  Could not read {pdf.name}: {e}")
-            progress_callback(5 + int(75 * (i + 1) / len(batch)))
-        prefetch.stop()
+        try:
+            for i, pdf in enumerate(batch):
+                sdk.raise_if_cancelled(cancel_event)
+                try:
+                    packages += read_packages(pdf, award, log)
+                except sdk.UserFacingError:
+                    raise
+                except Exception as e:
+                    unreadable.append(pdf)
+                    log(f"  Could not read {pdf.name}: {e}")
+                progress_callback(5 + int(75 * (i + 1) / len(batch)))
+        finally:
+            prefetch.stop()     # a Cancel must not leave it downloading
 
     if not packages:
         raise sdk.UserFacingError(
@@ -284,6 +317,10 @@ def run(params: dict, progress_callback, cancel_event):
 
     rows, forecast = [], []
     for pkg in one_of_each(packages, log):
+        listed = sum(q for _p, q, _w in pkg["parts"])
+        if pkg["parts"] and pkg["data"]["pieces"] not in (None, listed):
+            log(f"  CHECK {pkg['nest']}: its parts list adds up to {listed} "
+                f"pieces, the front page says {pkg['data']['pieces']}.")
         job = job_name(pkg["pdf"], root, pkg["nest"])
         rows += build_rows(pkg, job, award)
         forecast.append(forecast_line(pkg, job, award))
@@ -310,11 +347,13 @@ def run(params: dict, progress_callback, cancel_event):
     if rest:
         log("No time for: " + ", ".join(sorted({r["Nest Pkg Nbr"] for r in rest}))
             + " (see the Non-Plates sheet)")
-    if unreadable:
+    if unreadable or closed:
+        missed = [p.name for p in unreadable] + [
+            f"folder {f.name}" for f in closed]
         sdk.set_run_outcome(
             params, sdk.RUN_OUTCOME_WARNING,
-            f"{len(unreadable)} PDF(s) could not be read, so their time may be "
-            f"missing: " + ", ".join(p.name for p in unreadable))
+            f"{len(missed)} PDF(s) or folder(s) could not be read, so their "
+            f"time may be missing: " + ", ".join(missed))
     sdk.link_output(params, "Open the plate times", out_path, prefix="[EXCEL]")
 
 

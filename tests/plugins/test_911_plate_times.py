@@ -31,8 +31,10 @@ def mod(award, monkeypatch):
     return m
 
 
-def _package(path, *nests):
-    """A PDF laid out like a real package: nests = (nest, thickness, parts)."""
+def _package(path, *nests, short_line=True, front_pieces=None):
+    """A PDF laid out like a real package: nests = (nest, thickness, parts).
+    `short_line=False` leaves out the nest number printed above SUMMARY OF
+    NEST; `front_pieces` overrides the front page's piece count."""
     doc = fitz.open()
 
     def page(lines):
@@ -43,10 +45,11 @@ def _package(path, *nests):
     for nest, thickness, parts in nests:
         page(["Package Number", f"N{nest}S", "Source Code", "218120697",
               "Orders", "Pieces", "Thickness", "Length", "Width",
-              len(parts), sum(q for _p, q, _w in parts), thickness, "64.00",
-              "45.00"])
-        lines = [nest, f"SUMMARY OF NEST N{nest}S", "REF", "PART NUMBER", "QTY",
-                 "WORK ORDER", "SK"]
+              len(parts), front_pieces or sum(q for _p, q, _w in parts),
+              thickness, "64.00", "45.00"])
+        lines = [nest] if short_line else []
+        lines += [f"SUMMARY OF NEST N{nest}S", "REF", "PART NUMBER", "QTY",
+                  "WORK ORDER", "SK"]
         for i, (part, qty, wo) in enumerate(parts, start=1):
             lines += [i, part, qty, wo]
         page(lines)
@@ -168,3 +171,75 @@ def test_a_folder_with_no_packages_says_so(mod, monkeypatch, tmp_path):
 def test_the_order_column_names_the_job_folder(mod, where, job):
     root = Path("C:/x/Jobs")
     assert mod.job_name(root / where, root, "5HABBX") == job
+
+
+# ── from the 0.8.13 code review ─────────────────────────────────────────────
+
+def test_a_package_named_by_its_nest_number_is_not_left_behind(mod, monkeypatch, tmp_path):
+    """Once one file is found by name, the rest are only opened when their
+    names look like a package too. 'N5HABCSS rev.pdf' does."""
+    root = tmp_path / "job"
+    _package(root / "N5HABBXS_NestPackage.pdf", A)
+    _package(root / "N5HABCSS rev.pdf", B)
+    _package(root / "Job 4411 packages combined.pdf",
+             ("5HABDD", "0.500", [("R1-1", 3, "BN330199")]))
+    _said, wb = _run(mod, monkeypatch, root)
+    assert {r["Nest Pkg Nbr"] for r in _rows(wb["Plates"])} == {
+        "5HABBX", "5HABCS", "5HABDD"}
+
+
+def test_two_packages_in_one_file_with_no_nest_number_are_both_kept(mod, monkeypatch, tmp_path):
+    root = tmp_path / "job"
+    _package(root / "nests.pdf", A, B, short_line=False)
+    _said, wb = _run(mod, monkeypatch, root)
+    head, *body = wb["Plates"].iter_rows(values_only=True)
+    nests = {dict(zip(head, r))["Nest Pkg Nbr"] for r in body}
+    assert {"nests (1 of 2)", "nests (2 of 2)"} <= nests
+
+
+def test_no_parts_list_and_no_piece_count_is_no_time(mod, award):
+    data = {"thickness": 0.5, "pieces": None, "source_code": None,
+            "process": None, "stock_l": None, "stock_w": None,
+            "mil_spec": None, "mt_material": None, "material": None,
+            "machine": None, "fuel": None, "batch_lengths": [],
+            "mat_size": None}
+    row, = mod.build_rows({"nest": "5HABBX", "parts": [], "data": data,
+                           "flags": []}, "job", award)
+    assert row.get(award.EST_COL) is None, "0 hours would count as timed"
+    assert "no piece count" in row["Flags"]
+
+
+def test_a_parts_list_that_comes_up_short_is_said_in_the_console(mod, monkeypatch, tmp_path):
+    root = tmp_path / "job"
+    _package(root / "N5HABBXS_NestPackage.pdf", A, front_pieces=7)
+    said, _wb = _run(mod, monkeypatch, root)
+    assert "CHECK 5HABBX: its parts list adds up to 3 pieces, the front page says 7" in said
+
+
+def test_a_subfolder_that_will_not_open_is_named_not_a_crash(mod, monkeypatch, tmp_path):
+    root = tmp_path / "job"
+    _package(root / "N5HABBXS_NestPackage.pdf", A)
+    (root / "locked").mkdir()
+    real_walk = os.walk
+
+    def walk(top, onerror=None, **kw):
+        if str(top).endswith("locked"):
+            onerror(PermissionError(13, "Access is denied", str(top)))
+            return iter(())
+        return real_walk(top, onerror=onerror, **kw)
+
+    monkeypatch.setattr(mod.os, "walk", walk)
+    closed = []
+    pdfs = list(mod._pdfs_under(root, None, closed))
+    assert [p.name for p in pdfs] == ["N5HABBXS_NestPackage.pdf"]
+    assert closed == [root / "locked"]
+
+
+def test_the_picked_folder_not_opening_is_a_plain_message(mod, monkeypatch, tmp_path):
+    def walk(top, onerror=None, **kw):
+        onerror(PermissionError(13, "Access is denied", str(top)))
+        return iter(())
+
+    monkeypatch.setattr(mod.os, "walk", walk)
+    with pytest.raises(mod.sdk.UserFacingError, match="could not be opened"):
+        list(mod._pdfs_under(tmp_path, None, []))
