@@ -195,3 +195,85 @@ def test_the_border_rect_alone_does_not_push_the_stamp(pk):
     assert pk._stamp_spot(page, page.get_text("words"), "X1") == \
         (612 * pk.STAMP_SPOTS[0][0], 792 * pk.STAMP_SPOTS[0][1])
     doc.close()
+
+
+# ─────────────────── the Problem Drawings name their cutting-list sheet (1.18.0)
+#
+# Anthony, 2026-12-11: "can we stamp the problem drawings with the name of the
+# excel sheet they are found on?" A sheet of the cutting list is named after its
+# packet, so the stamp is the packet: `SHEET: 2.5`.
+
+def _problem(part, order, packet, review=True, length=10.0):
+    return {"part": part, "order": order, "serial": "218019941",
+            "desc": "2.0 X 2.0 X 0.188 NOM", "qty": 1, "length": length,
+            "review": review, "pallet": packet.split(".")[0],
+            "packet": packet}
+
+
+def _problem_pages(written):
+    path = next(p for p, _n in written if p.name == "_Problem Drawings.pdf")
+    doc = fitz.open(str(path))
+    try:
+        return [doc[i].get_text() for i in range(doc.page_count)]
+    finally:
+        doc.close()
+
+
+def test_every_problem_drawing_names_its_sheet(pk, tmp_path, batch):
+    mats = [("218019941", [_problem(TUBES[0], "AA100", "1.1"),
+                           _problem(TUBES[1], "AA100", "1.1", review=False)])]
+    written, _no_sheet = pk.build(tmp_path / "out", "900", mats, batch,
+                                  lambda *_a: None)
+    pages = _problem_pages(written)
+    assert len(pages) == 2                 # the assembly + the tube's own sheet
+    assert all("SHEET: 1.1" in text for text in pages)
+    # the material binders carry the ORDER stamp only, as before
+    binder = next(p for p, _n in written if p.name.startswith("1.1_"))
+    assert "SHEET:" not in _text(binder)
+
+
+def test_a_problem_tube_on_two_sheets_names_both(pk, tmp_path, batch):
+    # a material split across pallets files each order on its own pallet, so
+    # one part number sits on two sheets of the cutting list
+    mats = [("218019941", [_problem(TUBES[0], "AA100", "1.3")]),
+            ("218019941", [_problem(TUBES[0], "BB200", "2.3")])]
+    written, _no_sheet = pk.build(tmp_path / "out", "900", mats, batch,
+                                  lambda *_a: None)
+    pages = _problem_pages(written)
+    assert pages and all("SHEETS: 1.3, 2.3" in text for text in pages)
+
+
+def test_an_assembly_names_the_sheets_of_its_problem_tubes_only(
+        pk, tmp_path, batch):
+    # both tubes of the assembly are problems, on different sheets: the shared
+    # assembly page names both, each tube's own page names its own
+    mats = [("218019941", [_problem(TUBES[0], "AA100", "1.1")]),
+            ("218033112", [_problem(TUBES[1], "AA100", "SAW.1", review=False,
+                                    length=None)])]
+    written, _no_sheet = pk.build(tmp_path / "out", "900", mats, batch,
+                                  lambda *_a: None)
+    pages = _problem_pages(written)
+    assembly = [t for t in pages if all(p in t for p in TUBES)]
+    assert len(assembly) == 1 and "SHEETS: 1.1, SAW.1" in assembly[0]
+    assert any(TUBES[1] in t and TUBES[0] not in t and "SHEET: SAW.1" in t
+               for t in pages)
+
+    # a FINE tube on the same assembly sheet is not where the reader looks
+    mats = [("218019941", [_problem(TUBES[0], "AA100", "1.1")]),
+            ("218033112", [_problem(TUBES[1], "AA100", "2.1", review=False)])]
+    written, _no_sheet = pk.build(tmp_path / "out2", "900", mats, batch,
+                                  lambda *_a: None)
+    assembly = [t for t in _problem_pages(written)
+                if all(p in t for p in TUBES)]
+    assert "SHEET: 1.1" in assembly[0] and "2.1" not in assembly[0]
+
+
+@pytest.mark.parametrize("packet", ["SAW.4", "2.5", "1.10", "UNKNOWN.1"])
+def test_the_sheet_is_named_exactly_after_its_packet(packet):
+    """The stamp says the packet; that only helps while the workbook names the
+    sheet the same - `_safe_sheet` leaves every packet shape alone."""
+    spec = importlib.util.spec_from_file_location("pp_run_sheet",
+                                                  PDIR / "run.py")
+    run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run)
+    assert run._safe_sheet(packet, set()) == packet
