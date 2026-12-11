@@ -603,7 +603,7 @@ def match_1ds(folder: Path, packets, log, cancel_event=None):
     inside it instead, so a renamed file still lands rather than vanishing.
     """
     by_name, leftovers = {}, []
-    for p in sorted(Path(folder).glob("*.pdf")):
+    for p in sdk.files_in(folder, ".pdf"):
         stem = p.stem.strip().upper()
         if stem in packets:
             by_name[stem] = p
@@ -622,6 +622,7 @@ def match_1ds(folder: Path, packets, log, cancel_event=None):
     if not by_name and not leftovers:
         return {}
 
+    found = len(by_name) + len(leftovers)
     missing = [k for k in packets if k not in by_name]
     if leftovers and missing:
         wanted = {packets[k]["material"].upper(): k for k in missing}
@@ -641,6 +642,13 @@ def match_1ds(folder: Path, packets, log, cancel_event=None):
             log(f"WARNING: no 1D for packet {k} "
                 f"({packets[k]['material']}) - that material is missing from "
                 f"its binder")
+    if not by_name:
+        # 1Ds are there and none of them fit: that is not "not nested yet"
+        raise sdk.UserFacingError(
+            f"None of the {found} 1D(s) in {Path(folder).name} match one of "
+            f"this batch's packets.",
+            "Name each 1D after its packet (1.1.pdf, SAW.2.pdf), then run "
+            "this again. The console names each 1D that did not match.")
     return by_name
 
 
@@ -694,7 +702,7 @@ def read_cutting_list(path: Path, log):
 def packet_drawings(folder: Path):
     """{packet: the bound drawing PDF step 1 wrote for it}."""
     out = {}
-    for p in sorted(Path(folder).glob("*.pdf")):
+    for p in sdk.files_in(folder, ".pdf"):
         m = PACKET_RE.match(p.stem)
         if m:
             out.setdefault(m.group(1).upper(), p)

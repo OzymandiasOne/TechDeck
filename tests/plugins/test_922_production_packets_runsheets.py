@@ -434,6 +434,21 @@ def test_a_1d_that_belongs_to_no_packet_is_still_named(rs, tmp_path):
     assert any("SAW.pdf does not match" in m for m in said), said
 
 
+def test_1ds_that_fit_no_packet_stop_the_run_instead_of_reading_as_none(
+        rs, tmp_path):
+    """Code review, 2026-12-10. 1Ds with the wrong names and a material line
+    that fits nothing used to come back as {} - the same answer as "not
+    nested yet" - so behind step 1 the run said step 2 was skipped and
+    finished green, with the 1Ds sitting right there."""
+    from techdeck.core import plugin_sdk as sdk
+    packets = {"1.1": {"material": "HSS 3.5 X 3.5 X 0.25 NOM"}}
+    _one_d(tmp_path / "1-1.pdf", "HSS 9.0 X 9.0 X 0.50 NOM")
+    said = []
+    with pytest.raises(sdk.UserFacingError, match="None of the 1 1D"):
+        rs.match_1ds(tmp_path, packets, said.append)
+    assert any("1-1.pdf does not match" in m for m in said), said
+
+
 def test_a_batch_with_no_packets_folder_has_no_1ds(rs, tmp_path):
     assert rs.match_1ds(tmp_path / "nope", {"1.1": {"material": "HSS"}},
                         lambda *_a: None) == {}
