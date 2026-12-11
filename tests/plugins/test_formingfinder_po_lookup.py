@@ -301,20 +301,28 @@ def test_ppn_dypn(ff, ppn, dypn, alias):
 
 # --- Bent Plates finish: All Borders + yellow header ------------------------
 
-def _organizer(tmp_path, stale_rows=0):
+def _organizer(tmp_path, stale_rows=0, note=None):
     """The organizer's Bent Plates sheet as the template ships it: A1:E1
-    merged title, headers on row 2 - plus `stale_rows` of an earlier run."""
+    merged title, headers on row 2 - plus `stale_rows` of an earlier run,
+    and, given `note`, the QA note in B38:D38 (bold, wrapped, 36pt)."""
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Bent Plates"
     ws.merge_cells("A1:E1")
     for c, h in enumerate(["ORDER", "PPN", "DYPN", "SOURCE MATERIAL", "NOTES"], 1):
-        ws.cell(row=2, column=c, value=h)
+        ws.cell(row=2, column=c, value=h).font = openpyxl.styles.Font(bold=True)
     thin = openpyxl.styles.Side(style="thin")
     for r in range(3, 3 + stale_rows):
         for c in range(1, 6):
             ws.cell(row=r, column=c, value="old").border = openpyxl.styles.Border(
                 left=thin, right=thin, top=thin, bottom=thin)
+    if note is not None:
+        cell = ws.cell(row=38, column=2, value=note)
+        cell.font = openpyxl.styles.Font(bold=True)
+        cell.alignment = openpyxl.styles.Alignment(
+            horizontal="center", vertical="center", wrap_text=True)
+        ws.merge_cells("B38:D38")
+        ws.row_dimensions[38].height = 36
     path = tmp_path / "PO H496 Pallet & Rod Organizer.xlsx"
     wb.save(path)
     return path
@@ -359,6 +367,156 @@ def test_rerun_with_fewer_parts_leaves_no_empty_boxes(ff, tmp_path):
     for r in range(4, 8):
         assert ws.cell(r, 3).value is None
         assert _sides(ws.cell(r, 3)) == (None,) * 4
+
+
+# ── v1.7.0: the QA note stays, every cell centered, the list prints ────────
+#
+# Asked for 2026-12-11: "center all of the cells", "keep the disclaimer at the
+# bottom instead of wiping it", and a PDF of the list. The rewrite cleared
+# rows 3 down to the bottom of the sheet, which took the template's QA note in
+# B38:D38 with it - Batch 520's sheet had lost it that way.
+
+_BENDING = ('CHECK IN WITH QA BEFORE BENDING ANY SMALL PLATES '
+            '(bend length or cut length under 1")')
+
+
+def _note_at(ws):
+    """(row, text) of every cell holding the QA note."""
+    return [(c.row, c.value) for row in ws.iter_rows() for c in row
+            if isinstance(c.value, str) and "CHECK IN WITH QA" in c.value]
+
+
+def test_the_qa_note_survives_a_rerun(ff, tmp_path):
+    # Its own words are kept - Batch 522's says BENDING, the template FORMING.
+    path = _organizer(tmp_path, note=_BENDING)
+    logs = []
+    ff._update_bent_plates(path, "522", [_row("H1-H12-2"), _row("H1-H12-3")],
+                           logs.append)
+    ws = openpyxl.load_workbook(path)["Bent Plates"]
+    assert _note_at(ws) == [(38, _BENDING)]
+    assert "B38:D38" in {str(m) for m in ws.merged_cells.ranges}
+    assert ws["B38"].font.b and ws["B38"].alignment.wrap_text
+    assert ws.row_dimensions[38].height == 36
+    assert _sides(ws["B38"]) == ("thin",) * 4
+    assert _sides(ws["D38"]) == (None, "thin", "thin", "thin")
+    assert not any("lost its QA note" in line for line in logs)
+
+
+def test_a_note_an_older_run_wiped_is_written_back(ff, tmp_path):
+    # Batch 520: the merge was still there, the words were gone.
+    path = _organizer(tmp_path, note="")
+    logs = []
+    ff._update_bent_plates(path, "520", [_row("H1-H12-2")], logs.append)
+    ws = openpyxl.load_workbook(path)["Bent Plates"]
+    assert _note_at(ws) == [(38, ff.DISCLAIMER_TEXT)]
+    assert ws["B38"].font.b
+    assert any("lost its QA note" in line for line in logs)
+
+
+def test_a_long_list_pushes_the_note_down_and_a_short_rerun_brings_it_back(
+        ff, tmp_path):
+    path = _organizer(tmp_path, note=_BENDING)
+    long_list = [_row(f"H1-H{i}-2") for i in range(40)]      # rows 3-42
+    ff._update_bent_plates(path, "522", long_list, lambda *a: None)
+    ws = openpyxl.load_workbook(path)["Bent Plates"]
+    assert _note_at(ws) == [(44, _BENDING)]
+    assert ws["C38"].value == "H1-H35-2"            # a part, not the note
+    assert not ws["B38"].font.b
+
+    ff._update_bent_plates(path, "522", [_row("H1-H12-2")], lambda *a: None)
+    ws = openpyxl.load_workbook(path)["Bent Plates"]
+    assert _note_at(ws) == [(38, _BENDING)]
+    assert {str(m) for m in ws.merged_cells.ranges} == {"A1:E1", "B38:D38"}
+    assert ws["B44"].value is None and not ws["B44"].font.b
+    assert _sides(ws["B44"]) == (None,) * 4
+    assert ws.row_dimensions[44].height is None
+
+
+def test_a_part_row_is_never_taken_for_the_note(ff, tmp_path):
+    # The bottom row of an old run is a part (it has a DYPN): no note there,
+    # so the template's goes in under the list and the part row is rewritten.
+    path = _organizer(tmp_path, stale_rows=3)
+    ff._update_bent_plates(path, "496", [_row("H1-H12-2")], lambda *a: None)
+    ws = openpyxl.load_workbook(path)["Bent Plates"]
+    assert _note_at(ws) == [(38, ff.DISCLAIMER_TEXT)]
+    assert [ws.cell(r, 3).value for r in (3, 4, 5)] == ["H1-H12-2", None, None]
+
+
+def test_every_cell_is_centered(ff, tmp_path):
+    path = _organizer(tmp_path, note=_BENDING)
+    ff._update_bent_plates(path, "496", [_row("H1-H12-2"), _row("H1-H12-3")],
+                           lambda *a: None)
+    ws = openpyxl.load_workbook(path)["Bent Plates"]
+    cells = [ws["A1"]] + [ws.cell(r, c) for r in (2, 3, 4) for c in range(1, 6)]
+    cells.append(ws["B38"])
+    for cell in cells:
+        assert cell.alignment.horizontal == "center", cell.coordinate
+        assert cell.alignment.vertical == "center", cell.coordinate
+
+
+def test_a_column_too_narrow_for_its_text_is_widened(ff, tmp_path):
+    # The Batch 900 sandbox's older organizer: DYPN 13 wide, ORDER at
+    # Excel's default. Centered text that does not fit loses both ends.
+    path = _organizer(tmp_path)
+    wb = openpyxl.load_workbook(path)
+    wb["Bent Plates"].column_dimensions["C"].width = 13
+    wb.save(path)
+    ff._update_bent_plates(path, "900", [{
+        "ORDER": "BM356522", "PPN": "R8672862-H36G", "DYPN": "R8672862-H36G-2",
+        "SOURCE MATERIAL": "262028653-14", "NOTES": "H36G-2 BEND"}],
+        lambda *a: None)
+    ws = openpyxl.load_workbook(path)["Bent Plates"]
+    assert ws.column_dimensions["C"].width >= 17
+    assert ws.column_dimensions["A"].width >= 10
+
+
+def test_a_wide_enough_column_is_left_alone(ff, tmp_path):
+    # Today's template sets C:D as ONE range at 18.71; it fits every real
+    # part number, so nothing moves and no overlapping range is written.
+    path = _organizer(tmp_path)
+    wb = openpyxl.load_workbook(path)
+    ws = wb["Bent Plates"]
+    for col, width in (("A", 18.71), ("B", 16.71), ("E", 16.71)):
+        ws.column_dimensions[col].width = width
+    ws.column_dimensions.group("C", "D", hidden=False)
+    ws.column_dimensions["C"].width = 18.71
+    wb.save(path)
+    ff._update_bent_plates(path, "522", [{
+        "ORDER": "BM356522", "PPN": "R8672862-H36G", "DYPN": "R8672862-H36G-2",
+        "SOURCE MATERIAL": "262028653-14", "NOTES": "H36G-2 BEND"}],
+        lambda *a: None)
+    dims = openpyxl.load_workbook(path)["Bent Plates"].column_dimensions
+    assert (dims["C"].min, dims["C"].max, dims["C"].width) == (3, 4, 18.71)
+    assert "D" not in dims
+    assert dims["A"].width == 18.71 and dims["B"].width == 16.71
+
+
+def test_the_list_prints_on_one_page_centered(ff, tmp_path):
+    path = _organizer(tmp_path, note=_BENDING)
+    ff._update_bent_plates(path, "496", [_row("H1-H12-2")], lambda *a: None)
+    ws = openpyxl.load_workbook(path)["Bent Plates"]
+    assert ws.print_area == "'Bent Plates'!$A$1:$E$38"
+    assert ws.print_options.horizontalCentered
+    assert ws.print_options.verticalCentered
+    assert ws.sheet_properties.pageSetUpPr.fitToPage
+    assert (ws.page_setup.fitToWidth, ws.page_setup.fitToHeight) == (1, 1)
+    assert ws.page_setup.orientation == "portrait"
+
+
+def test_no_excel_means_a_warning_not_a_failed_run(ff, tmp_path, monkeypatch):
+    # The sheet and the binder are already written by the time the PDF is
+    # made, so Excel failing must not fail the run - it says so and stops.
+    path = _organizer(tmp_path, note=_BENDING)
+
+    def no_excel(*_a, **_k):
+        raise OSError("Excel is not installed")
+    monkeypatch.setattr(ff.sdk, "start_office_app", no_excel)
+    logs = []
+    dest = tmp_path / "Forming 496 CS.pdf"
+    assert ff._export_list_pdf(path, dest, logs.append) is False
+    assert not dest.exists()
+    assert any(line.startswith("WARNING") and dest.name in line
+               for line in logs)
 
 
 # ── Batch 499: the drawing's item number and the PO's disagree ──────────────

@@ -12,7 +12,9 @@ three methods:
 
 Copies all discovered PDFs into Batch {n} - Documentation/Forming {n}/, merges
 them into Forming {n}.pdf, and writes one row per part to the Bent Plates
-sheet of the Pallet & Rod Organizer workbook (sorted by SOURCE MATERIAL).
+sheet of the Pallet & Rod Organizer workbook (sorted by SOURCE MATERIAL),
+keeping the sheet's QA note under the list. Then prints that sheet through
+Excel to Forming {n} CS.pdf, the page the shop used to print by hand.
 
 Everything here is keyed by (ORDER, DYPN), never DYPN alone: two orders in one
 batch routinely carry the SAME formed part, and each order needs its own binder
@@ -25,13 +27,17 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import tempfile
 import threading
+from copy import copy
 from pathlib import Path
 from typing import Optional
 
 import fitz
 import openpyxl
-from openpyxl.styles import Border, Font, PatternFill, Side
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.properties import PageSetupProperties
 
 try:
     from techdeck.core import plugin_sdk as sdk
@@ -52,6 +58,19 @@ HEADER_FILL_HEX = "FFFFFF00"   # Bent Plates row 2: plain yellow
 
 _THIN = Side(style="thin")
 _ALL_BORDERS = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
+_CENTERED = Alignment(horizontal="center", vertical="center")
+
+BENT_SHEET = "Bent Plates"
+
+# The QA note under the Bent Plates table. The organizer template puts it in
+# B38:D38, bold, wrapped, boxed, on a 36pt row. This text is the template's -
+# it is only written when a sheet has lost its own (an older run wiped it);
+# a sheet that still has one keeps its own words.
+DISCLAIMER_TEXT = ('CHECK IN WITH QA BEFORE FORMING ANY SMALL PLATES '
+                   '(bend length or cut length under 1")')
+DISCLAIMER_ROW = 38
+DISCLAIMER_HEIGHT = 36.0
+_XL_TYPE_PDF = 0          # xlTypePDF
 
 
 # DYPN helpers -----------------------------------------------------------------
@@ -733,10 +752,10 @@ def _update_bent_plates(
     log,
 ) -> None:
     wb = sdk.load_workbook_resilient(organizer_path, log=log)
-    if 'Bent Plates' not in wb.sheetnames:
+    if BENT_SHEET not in wb.sheetnames:
         wb.close()
-        raise RuntimeError("'Bent Plates' sheet not found in organizer workbook")
-    ws = wb['Bent Plates']
+        raise RuntimeError(f"'{BENT_SHEET}' sheet not found in organizer workbook")
+    ws = wb[BENT_SHEET]
 
     header_row = 2
     headers: dict[str, int] = {}
@@ -772,17 +791,27 @@ def _update_bent_plates(
                                        column=headers['SOURCE MATERIAL']).value,
         })
 
+    # The QA note under the table goes the same way unless it is read first:
+    # the clear below ran to the bottom of the sheet and took B38 with it.
+    note = _read_disclaimer(ws, headers)
+    if note['found_at'] is None:
+        log("  Bent Plates had lost its QA note - writing it back under "
+            "the list.")
+
     # Clear existing data rows from row 3 down across all known header columns
-    # - values AND borders, so a rerun with fewer parts leaves no empty
-    # bordered rows behind.
+    # - values, borders, fonts and the note's merge - so a rerun with fewer
+    # parts leaves no empty boxes and no stray bold cell where the note was.
     last_col = max(headers.values())
     clear_to = max(ws.max_row, 3)
+    for merged in [m for m in ws.merged_cells.ranges if m.min_row >= 3]:
+        ws.unmerge_cells(str(merged))
     for r in range(3, clear_to + 1):
         for c in range(1, last_col + 1):
             cell = ws.cell(row=r, column=c)
-            if cell.value is not None:
-                cell.value = None
-            cell.border = Border()
+            cell.value = None
+            cell.style = "Normal"
+    if note['found_at'] is not None:
+        ws.row_dimensions[note['found_at']].height = None
 
     purple_font = Font(color=PURPLE_HEX)
     for i, row in enumerate(rows_data):
@@ -808,16 +837,139 @@ def _update_bent_plates(
     # Row 1 title (merged cell; write to top-left)
     ws.cell(row=1, column=1, value=f"BATCH {batch_no}: FORMED PARTS")
 
-    _format_bent_plates(ws, headers, last_row=2 + len(rows_data))
+    last_row = 2 + len(rows_data)
+    _format_bent_plates(ws, headers, last_row=last_row)
+    _fit_columns(ws, min(headers.values()), last_col, last_row)
+
+    # The note goes back where the template keeps it (row 38), or two rows
+    # under the list when the list is long enough to reach it.
+    note_row = max(DISCLAIMER_ROW, last_row + 2)
+    _write_disclaimer(ws, note, note_row)
+    _set_print_layout(ws, min(headers.values()), last_col, note_row)
 
     sdk.save_workbook(wb, organizer_path)
     wb.close()
 
 
+def _read_disclaimer(ws, headers: dict[str, int]) -> dict:
+    """The QA note under the Bent Plates table, read before the rewrite clears
+    the sheet: the bottom-most filled row, when that row has no DYPN (a part
+    row always has one). Keeps the sheet's own words, span, font and height.
+
+    A sheet that has lost its note (every run before v1.7.0 wiped it) gets the
+    template's back: B:D under the list, bold, 36pt. `found_at` is the row the
+    note was read from, None when it was missing."""
+    first_col = min(headers.values())
+    last_col = max(headers.values())
+    for r in range(ws.max_row, 2, -1):
+        filled = [c for c in range(first_col, last_col + 1)
+                  if str(ws.cell(row=r, column=c).value or "").strip()]
+        if not filled:
+            continue
+        if str(ws.cell(row=r, column=headers['DYPN']).value or "").strip():
+            break                       # the bottom row is a part: no note
+        col = filled[0]
+        cell = ws.cell(row=r, column=col)
+        span = next((m for m in ws.merged_cells.ranges
+                     if m.min_row <= r <= m.max_row
+                     and m.min_col <= col <= m.max_col), None)
+        return {
+            'found_at': r,
+            'text': str(cell.value).strip(),
+            'min_col': span.min_col if span else col,
+            'max_col': span.max_col if span else col,
+            'font': copy(cell.font),
+            'height': ws.row_dimensions[r].height or DISCLAIMER_HEIGHT,
+        }
+    lo = min(headers['PPN'], headers['SOURCE MATERIAL'])
+    hi = max(headers['PPN'], headers['SOURCE MATERIAL'])
+    return {
+        'found_at': None,
+        'text': DISCLAIMER_TEXT,
+        'min_col': lo,
+        'max_col': hi,
+        'font': copy(ws.cell(row=2, column=first_col).font),   # bold header font
+        'height': DISCLAIMER_HEIGHT,
+    }
+
+
+def _write_disclaimer(ws, note: dict, row: int) -> None:
+    lo, hi = note['min_col'], note['max_col']
+    cell = ws.cell(row=row, column=lo, value=note['text'])
+    cell.font = note['font']
+    cell.alignment = Alignment(horizontal="center", vertical="center",
+                               wrap_text=True)
+    if hi > lo:
+        ws.merge_cells(start_row=row, start_column=lo,
+                       end_row=row, end_column=hi)
+    _box_span(ws, row, lo, hi)
+    ws.row_dimensions[row].height = note['height']
+
+
+def _box_span(ws, row: int, lo: int, hi: int) -> None:
+    """A thin box around cells lo..hi of one row, drawn the way Excel stores
+    All Borders on a merged range: the top-left cell fully boxed, the middle
+    ones top + bottom, the last one right + top + bottom. Boxing the top-left
+    cell alone draws a small box in it."""
+    for c in range(lo, hi + 1):
+        ws.cell(row=row, column=c).border = Border(
+            top=_THIN, bottom=_THIN,
+            left=_THIN if c == lo else None,
+            right=_THIN if c in (lo, hi) else None)
+
+
+def _set_print_layout(ws, first_col: int, last_col: int, last_row: int) -> None:
+    """Print the list and its note on ONE page, centered both ways - the
+    layout of the shop's hand-made 'Forming NNN CS.pdf'. A normal batch fits
+    at full size; a list long enough to push the note past row 38 is shrunk
+    to fit, because a second page held only the repeated header and the note
+    (tried with 45 parts)."""
+    ws.print_area = (f"{get_column_letter(first_col)}1:"
+                     f"{get_column_letter(last_col)}{last_row}")
+    ws.page_setup.orientation = "portrait"
+    if ws.sheet_properties.pageSetUpPr is None:
+        ws.sheet_properties.pageSetUpPr = PageSetupProperties()
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 1
+    ws.print_options.horizontalCentered = True
+    ws.print_options.verticalCentered = True
+
+
+_EXCEL_DEFAULT_WIDTH = 8.43
+
+
+def _fit_columns(ws, first_col: int, last_col: int, last_row: int) -> None:
+    """Widen a column too narrow for its longest header/part text; never
+    narrow one. Centered text that does not fit is cut off at BOTH ends
+    ('8672862-H36G-'), seen on the Batch 900 sandbox's older organizer, whose
+    DYPN column is 13 wide; today's template (18.7) fits every real part
+    number, so a current sheet is left exactly as it is. A width set on a
+    range of columns (the template's C:D) is widened as one, because a
+    second <col> overlapping it makes Excel repair the file."""
+    def covering(col):
+        for dim in ws.column_dimensions.values():
+            if dim.min and dim.max and dim.min <= col <= dim.max:
+                return dim
+        return None
+
+    for col in range(first_col, last_col + 1):
+        longest = max((len(str(ws.cell(row=r, column=col).value or "").strip())
+                       for r in range(2, last_row + 1)), default=0)
+        need = longest + 2
+        dim = covering(col)
+        have = (dim.width if dim is not None and dim.width
+                else _EXCEL_DEFAULT_WIDTH)
+        if need > have:
+            if dim is None:
+                dim = ws.column_dimensions[get_column_letter(col)]
+            dim.width = need
+
+
 def _format_bent_plates(ws, headers: dict[str, int], last_row: int) -> None:
     """The finish the user used to apply by hand after every run: All Borders
-    on every filled cell (title row, header row, data rows) and a yellow fill
-    on the header row.
+    on every filled cell (title row, header row, data rows), a yellow fill
+    on the header row, and every cell centered.
 
     Row 1's title is a MERGED range, and openpyxl draws a merged range's
     border from its edge cells, not the top-left one alone - so each cell of
@@ -831,20 +983,76 @@ def _format_bent_plates(ws, headers: dict[str, int], last_row: int) -> None:
     title = next((m for m in ws.merged_cells.ranges
                   if m.min_row == 1 and m.min_col == first_col), None)
     if title is not None:
-        for c in range(title.min_col, title.max_col + 1):
-            ws.cell(row=1, column=c).border = Border(
-                top=_THIN, bottom=_THIN,
-                left=_THIN if c == title.min_col else None,
-                right=_THIN if c == title.max_col else None)
+        _box_span(ws, 1, title.min_col, title.max_col)
     else:
         ws.cell(row=1, column=first_col).border = _ALL_BORDERS
+    ws.cell(row=1, column=first_col).alignment = _CENTERED
 
     for r in range(2, last_row + 1):
         for c in range(first_col, last_col + 1):
             cell = ws.cell(row=r, column=c)
             cell.border = _ALL_BORDERS
+            cell.alignment = _CENTERED
             if r == 2:
                 cell.fill = fill
+
+
+def _export_list_pdf(organizer_path: Path, dest: Path, log) -> bool:
+    """Print the Bent Plates sheet to `dest` through Excel - the PDF the shop
+    used to make by hand ('Forming NNN CS.pdf'). The sheet's own print layout
+    (set by `_set_print_layout`) decides the page.
+
+    Excel opens a staged copy at a short temp path: COM cannot open a path
+    past ~218 characters, and the organizer sits deep in the Pilot Program
+    tree. Opened read-only and closed unsaved, so nothing on disk changes.
+    Returns False with a WARNING logged; the sheet and the binder are already
+    written by then, so a missing PDF never fails the run."""
+    stage = Path(tempfile.mkdtemp(prefix="formingfinder_"))
+    try:
+        import pythoncom
+    except ImportError:
+        log(f"WARNING: no {dest.name} - Excel automation (pywin32) is not "
+            f"available.")
+        shutil.rmtree(sdk.long_path(stage), ignore_errors=True)
+        return False
+    try:
+        staged = stage / "organizer.xlsx"
+        pdf = stage / "list.pdf"
+        sdk.copy_resilient(organizer_path, staged, log)
+        pythoncom.CoInitialize()
+        excel = wb = None
+        try:
+            excel = sdk.start_office_app("Excel.Application")
+            excel.Visible = False
+            excel.DisplayAlerts = False
+            # Plain path on purpose: Excel COM does not accept the \\?\ prefix.
+            wb = excel.Workbooks.Open(str(staged), ReadOnly=True)
+            wb.Worksheets(BENT_SHEET).ExportAsFixedFormat(_XL_TYPE_PDF, str(pdf))
+        finally:
+            if wb is not None:
+                try:
+                    wb.Close(SaveChanges=False)
+                except Exception:
+                    pass
+            if excel is not None:
+                try:
+                    excel.Quit()
+                except Exception:
+                    pass
+            pythoncom.CoUninitialize()
+        if not sdk.exists(pdf):
+            raise RuntimeError("Excel reported success but no PDF appeared")
+        shutil.copyfile(sdk.long_path(pdf), sdk.long_path(dest))
+        return True
+    except PermissionError:
+        log(f"WARNING: could not save {dest.name} - it is open somewhere. "
+            f"Close it and run this again.")
+        return False
+    except Exception as exc:
+        log(f"WARNING: could not print Bent Plates to {dest.name}: {exc}")
+        return False
+    finally:
+        shutil.rmtree(sdk.long_path(stage), ignore_errors=True)
 
 
 # Plugin entry -----------------------------------------------------------------
@@ -1087,11 +1295,23 @@ def run(params: dict, progress_callback, cancel_event: threading.Event) -> None:
         )
     log(f"Updating Bent Plates in: {organizer_path.name}")
     _update_bent_plates(organizer_path, batch_no, rows_data, log)
+    progress_callback(95)
+
+    # The list as a PDF, next to the binder - the shop used to print this
+    # by hand as 'Forming NNN CS.pdf'.
+    list_pdf = forming_dir / f"Forming {batch_no} CS.pdf"
+    log(f"Printing the Bent Plates list to {list_pdf.name}")
+    list_pdf_made = _export_list_pdf(organizer_path, list_pdf, log)
+    if not list_pdf_made:
+        sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
+                            f"no {list_pdf.name} - see the console")
     progress_callback(100)
 
     log("=" * 50)
     log(f"922 FormingFinder -- Batch {batch_no}")
     log(f"  Total formed parts  : {len(rows_data)}")
+    log(f"  List PDF            : {list_pdf.name}"
+        f"{'' if list_pdf_made else ' (NOT made - see above)'}")
     log("=" * 50)
 
 
