@@ -171,7 +171,7 @@ def halloween_active(settings=None) -> bool:
 
 # Application metadata
 APP_NAME = "TechDeck"
-APP_VERSION = "0.8.12"  # Invoicing Prep's close-out dates pick up after the last close-out and PARTIAL 1 matches the blank first shipment; 911 Setup and every Excel/Word app wait for a busy Office app; a BEND? note is a question in FormingFinder and Batch Auditor
+APP_VERSION = "0.8.13"  # NEW 911 Plate Times (plate cut times from nest packages, no batch list); 922 Production Packets step 2 finds the 1Ds itself; the Sentry Drone freeze; Award Review's Work Order column; the moon on the Fireworks background
 APP_RELEASE_NAME = "TechDeck Beta"
 CONFIG_VERSION = "1.0.0"
 

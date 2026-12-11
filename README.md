@@ -1,4 +1,4 @@
-# TechDeck v0.8.12 - Where You Left Off
+# TechDeck v0.8.13 - Plate Times
 
 [![Tests](https://github.com/OzymandiasOne/TechDeck/actions/workflows/tests.yml/badge.svg)](https://github.com/OzymandiasOne/TechDeck/actions/workflows/tests.yml)
 
@@ -6,6 +6,58 @@
 for Electric Boat ASA manufacturing workflows
 to colleagues who can't run Python directly. No installs, no PATH changes - just run
 the `.exe`.
+
+---
+
+## What's New in v0.8.13 - Plate Times
+
+Most of this update came from your feedback. Thank you for keeping it coming :)
+
+### New app: 911 Plate Times
+
+You pick a job or quote folder and it gives you the plate cut time for every
+nest in it, straight from the nest packages. It's made for work that comes with
+no EB batch list, like Rhoads jobs and EB's own quotes.
+
+- It looks through the subfolders and reads every nest package it finds:
+  thickness, part numbers, quantities and work orders. A PDF that holds several
+  packages is split into each one.
+- The times are worked out the same way 911 SSPO Award Review does it, in a
+  workbook with the same columns. The columns only a batch list can fill (due
+  dates, scope of work, planner code and so on) are there but empty.
+- A nest saved more than once in the folder is only counted once. The newest
+  file is used, and a copy that disagrees with it puts a flag on the rows.
+- Anything marked OBSOLETE or kept in an archive folder is skipped, and the
+  console names it.
+- It only times plate. Tube, angle, bar and strip nests go on a Non-Plates
+  sheet with no time.
+
+The workbook, `911 PLATE TIMES - <folder> - <date>.xlsx`, lands in the folder
+you picked: a Plates sheet with a row per part and each nest's cut time below,
+and a Working Forecast Input sheet with a row per nest.
+
+The times come from finished D911 jobs. Nobody has compared them with a
+finished Rhoads job yet.
+
+### 911 SSPO Award Review
+
+The Work Order column is now wide enough to read. The table of nests under the
+rows made Excel fit the first four columns to it, which left the work orders
+about 5 characters wide.
+
+### 922 Production Packets
+
+Step 2 now finds the 1Ds in the batch's TechDeck Packets folder on its own, so
+it no longer asks you for a folder. If there are no 1Ds there yet, step 2 is
+skipped, so you can leave it checked on a batch's first run. If the 1Ds are
+there but none of them fit one of the batch's packets, the run stops and says
+so.
+
+### Fixes
+
+- TechDeck could freeze while you picked a file or folder with the Sentry
+  Drone. That's fixed now.
+- My House: the moon now comes out on the Fireworks background.
 
 ---
 

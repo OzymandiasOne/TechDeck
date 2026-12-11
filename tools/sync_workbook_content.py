@@ -471,6 +471,26 @@ VERSION_RENAMES = {
 
 # ---- VERSION HISTORY  (version, date, type, deliverables, tools) ------------
 VERSION_ROWS = [
+    ("Beta 0.8.13", "Dec 10, 2026", "Feature",
+     "A floor-feedback release. New tool: 911 Plate Times gives the plate "
+     "cut time for every nest in a job or quote folder straight from the "
+     "nest packages, for work that arrives with no batch list (one outside "
+     "customer's jobs and the prime contractor's own requests for quote). It "
+     "uses the same pieces-per-hour rule and the same workbook columns as "
+     "the award review tool, so the two cannot quote different times for "
+     "one nest, and a nest saved more than once in a folder is counted once. "
+     "Checked against every package from that customer on file (141) and "
+     "against a request for quote, where every work order, part and "
+     "quantity matched the prime contractor's pricing sheets. 922 production "
+     "paperwork: the second step now finds the nested cutting sheets in the "
+     "batch's own folder instead of asking for one, skips itself when the "
+     "batch is not nested yet, and stops with a plain message when the "
+     "sheets present fit none of the batch's packets. Award review: the "
+     "work order column is readable again. Reliability: an intermittent "
+     "freeze during guided file selection, reported through two diagnostic "
+     "reports, was traced and removed. Workspace personalization: one "
+     "requested background detail.",
+     "911 Plate Times, 922 Production Packets, 911 SSPO Award Review"),
     ("Beta 0.8.12", "Dec 2, 2026", "Fix",
      "A floor-feedback release built from two diagnostic reports sent in by "
      "invoicing staff. Invoice supplements: the close-out date range now "
@@ -1595,7 +1615,8 @@ GANTT_ROWS = [
     # Partial shipments (0.8.7.8), narrow-date print fix (0.8.9, Nov 3),
     # close-out date memory + PARTIAL 1 match (0.8.12, Dec 2).
     ("911 SSPO Invoicing Prep", GANTT_DONE, 1, "2026-06", "2026-12"),
-    ("911 SSPO Award Review", GANTT_DONE, 1, "2026-06", "2026-07"),
+    # Work Order column readable + shared time rule (0.8.13, Dec 10).
+    ("911 SSPO Award Review", GANTT_DONE, 1, "2026-06", "2026-12"),
     ("911 Plate Times", GANTT_DONE, 1, "2026-12", "2026-12"),
     ("911 Data Extraction", GANTT_DONE, 1, "2026-02", "2026-04"),
     ("911 Data Organizer", GANTT_DONE, 1, "2026-02", "2026-07"),
@@ -1622,8 +1643,9 @@ GANTT_ROWS = [
     ("922 Difficulty Stamper", GANTT_DONE, 1, "2026-08", "2026-11"),
     ("922 Runtime Genie", GANTT_DONE, 1, "2026-04", "2026-05"),
     ("922 Master Parts Catalog", GANTT_DONE, 1, "2026-07", "2026-07"),
-    # First commit 2026-10-26; shipped 0.8.9 (Nov 3), extended 0.8.10.
-    ("922 Production Packets", GANTT_DONE, 1, "2026-10", "2026-11"),
+    # First commit 2026-10-26; shipped 0.8.9 (Nov 3), extended 0.8.10;
+    # step 2 finds the 1Ds itself (0.8.13, Dec 10).
+    ("922 Production Packets", GANTT_DONE, 1, "2026-10", "2026-12"),
     ("Flat Bar Forming Support", GANTT_DONE, 1, "2026-08", "2026-09"),
     ("SECTION", "902 QTDR WORKFLOW"),
     ("902 DXF Prep", GANTT_DONE, 1, "2026-06", "2026-07"),
@@ -2443,4 +2465,11 @@ GANTT_NOTES = [
      "number; every tool that drives an Office application waits out a busy "
      "one; forming detection treats a questioned bend note as a question.",
      "Live to the team. 2,947 automated tests green."),
+    ("2026-12-10", "TechDeck v0.8.13 Release", "Milestone",
+     "Release cut and pushed live: new tool 911 Plate Times (plate cut "
+     "times from nest packages alone, for jobs and quotes with no batch "
+     "list); 922 production paperwork finds its nested cutting sheets "
+     "itself; the guided file selection freeze is removed.",
+     "Live to the team. A pre-release code review found nine issues; eight "
+     "were fixed before the build. 2,993 automated tests green."),
 ]
