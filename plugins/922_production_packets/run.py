@@ -8,7 +8,8 @@ the material number, the batch and the pallet across the top and then part
 name, saw cut length, quantity and the order it came in on - Carrie's
 formatting, lifted from the two sheets she marked up. A row worth a second look
 gets an arrow in the Problem? column, which brings up the X at the top of the
-sheet.
+sheet. In front of them all sits the Overview, a cover page with one row per
+sheet: its material, its total length and its X.
 
 A material whose parts fill one pallet and spill onto the next is listed twice
 (or three times) by the Pallet Organizer, and each listing gets its own sheet
@@ -83,7 +84,7 @@ assert _TS_SPEC is not None and _TS_SPEC.loader is not None
 ts = _ilu.module_from_spec(_TS_SPEC)
 _TS_SPEC.loader.exec_module(ts)
 
-VERSION = "1.19.0"
+VERSION = "1.20.0"
 
 PACKETS_FOLDER = "Production Packets"
 PACKETS_SUBFOLDER = "TechDeck Packets"   # our own folder; nothing to overwrite
@@ -125,6 +126,21 @@ NOT_BOUND = "not checked"
 LAST_COL = "F"
 DATA_COLS = "ABCDE"
 ROW_H, ROW_H_TALL = 20.1, 24.95
+# The Overview sheet - the cover page Carrie mocked up (2026-12-11): one row
+# per material sheet, in tab order, each sheet's total and X pulled across by
+# formula. Her mock-up was an Excel TABLE, and a table wants ONE formula down a
+# column, so it flagged every row of "Problem?" as inconsistent - each row
+# points at its own sheet. So it is plain cells wearing her table's style
+# (TableStyleLight18 in her theme): olive lines, an olive rule under the
+# headers, light olive bands.
+OVERVIEW_SHEET = rs.OVERVIEW_SHEET
+OVERVIEW_LINE, OVERVIEW_BAND = "9BBB59", "EBF1DE"   # accent3, and its tint .8
+OVERVIEW_COLS = (("A", "Pallet Designator", 19.86),
+                 ("B", "Source Material", 18.71),
+                 ("C", "Description", 37.43),
+                 ("D", "Total Length Needed", 23.57),
+                 ("E", "Problem?", 12.86))
+OVERVIEW_HEAD_H, OVERVIEW_ROW_H = 42, 15.75
 
 
 # ───────────────────────────────────────────────────────────────── the batch
@@ -886,6 +902,9 @@ def _write_workbook(dest: Path, batch_no, materials, log):
     A row the reader was unsure about gets an ARROW in the Problem? column
     instead of the yellow highlight we used before. The X in F1 then appears by
     formula, so a sheet with anything to look at says so at the top.
+
+    The first sheet is the Overview, a cover page listing every sheet behind
+    it (`_write_overview`).
     """
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -895,7 +914,8 @@ def _write_workbook(dest: Path, batch_no, materials, log):
 
     wb = Workbook()
     wb.remove(wb.active)
-    used = set()
+    used = {OVERVIEW_SHEET}
+    cover = []                      # (sheet, A1, A2) for the Overview
     flagged = 0
     for serial, entries in materials:
         saw = entries[0]["pallet"] == SAW_PALLET
@@ -908,6 +928,8 @@ def _write_workbook(dest: Path, batch_no, materials, log):
         ws.merge_cells("C1:D1")
         ws["A1"] = (int(serial) if str(serial).isdigit()
                     else _tidy(serial))
+        cover.append((ws.title, ws["A1"].value,
+                      _tidy(entries[0]["mat_text"])))
         ws["B1"] = "Electric Boat"
         ws["C1"] = f"Batch {batch_no}: Pallet {entries[0]['org_pallet']}"
         ws["E1"] = TOTAL_FORMULA
@@ -982,10 +1004,80 @@ def _write_workbook(dest: Path, batch_no, materials, log):
                                      else None)
             ws.row_dimensions[r].height = ROW_H
 
+    _write_overview(wb, cover)
     sdk.save_workbook(wb, _guard_output(dest), log=log)
     if flagged:
         log(f"{flagged} row(s) marked with an arrow in the Problem? column")
     return dest
+
+
+def _designator(name):
+    """(value, number format) for a sheet name in the Overview's column A.
+
+    1.1 goes in as a NUMBER, the way Carrie typed hers: as text, Excel marks
+    each one with a green "number stored as text" triangle. It keeps the
+    decimals it was named with, so 1.10 still reads 1.10. SAW.1 stays text.
+    """
+    head, dot, tail = str(name).partition(".")
+    if dot and head.isdigit() and tail.isdigit():
+        return float(name), "0." + "0" * len(tail)
+    return name, "General"
+
+
+def _write_overview(wb, cover):
+    """The cover page, made the workbook's first and open sheet.
+
+    One row per material sheet, in tab order: Pallet Designator, Source
+    Material, Description, Total Length Needed, Problem? (Carrie, 2026-12-11).
+    The last two are live formulas on that sheet's E1 and F1, so a length
+    typed in by hand moves the cover's total and its X too. The first three
+    are the values the sheet's own A1 and A2 hold.
+    """
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    line = Side(style="thin", color=OVERVIEW_LINE)
+    rule = Side(style="medium", color=OVERVIEW_LINE)
+    center = Alignment(horizontal="center", vertical="center")
+    band = PatternFill("solid", fgColor=OVERVIEW_BAND)
+
+    ws = wb.create_sheet(OVERVIEW_SHEET, 0)
+    wb.active = 0
+    # the description column grows for a longer material line than hers -
+    # hers is 37.43 for 35 characters
+    widest = max((len(text) for _n, _s, text in cover), default=0)
+    for col, header, width in OVERVIEW_COLS:
+        if col == "C":
+            width = max(width, widest + 2.5)
+        ws.column_dimensions[col].width = width
+        cell = ws[f"{col}1"]
+        cell.value = header
+        cell.font = Font(name="Calibri", size=12, bold=True, color="000000")
+        cell.alignment = center
+        cell.border = Border(left=line, right=line, top=line, bottom=rule)
+    ws.row_dimensions[1].height = OVERVIEW_HEAD_H
+
+    last = len(cover) + 1
+    for r, (name, serial, text) in enumerate(cover, start=2):
+        ref = "'" + name.replace("'", "''") + "'!"
+        designator, fmt = _designator(name)
+        for col, value in (("A", designator), ("B", serial), ("C", text),
+                           ("D", f"={ref}E1"), ("E", f"={ref}{X_CELL}")):
+            cell = ws[f"{col}{r}"]
+            cell.value = value
+            cell.font = Font(name="Calibri", size=12, color="000000")
+            cell.alignment = center
+            cell.border = Border(left=line, right=line,
+                                 bottom=line if r == last else None)
+            if r % 2 == 0:
+                cell.fill = band
+        ws[f"A{r}"].number_format = fmt
+        ws.row_dimensions[r].height = OVERVIEW_ROW_H
+
+    # a cover page gets printed, and its five columns are wider than a
+    # portrait page - without this, Total Length and Problem? land on page 2
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
 
 
 # ──────────────────────────────────────────────────────────────── the report
