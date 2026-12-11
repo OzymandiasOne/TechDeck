@@ -343,12 +343,19 @@ def rebuild_tools(wb, notes):
     section read as thinner than the work behind it, and four names were stale
     after renames. An upsert can neither move a row between sections nor rename
     one in place; it just adds a second copy alongside the wrong one.
+
+    Returns (deployed, in_development). A tool whose SINCE VER. is newer than
+    the app's own version is built but not out yet, so it shows as
+    "In Development" and is not counted as deployed. 911 Plate Times was
+    logged the day it was finished (Dec 4, 2026), and the OVERVIEW said "30
+    deployed" while 29 were out. It flips on the first sync after the release.
     """
     ws = wb["AUTOMATION TOOLS"]
     ws.delete_rows(1, ws.max_row + 1)
-    _widths(ws, {"A": 26, "B": 52, "C": 68, "D": 10, "E": 11})
+    _widths(ws, {"A": 26, "B": 52, "C": 68, "D": 14, "E": 11})
     _title(ws, 1, 5, "TECHDECK  --  DEPLOYED AUTOMATION TOOLS")
-    r, n = 2, 0
+    live = _version_key(CURRENT_VERSION)
+    r, n, pending = 2, 0, 0
     for section, tools in T.TOOL_SECTIONS:
         _section(ws, r, 5, section)
         r += 1
@@ -356,14 +363,20 @@ def rebuild_tools(wb, notes):
                         "STATUS", "SINCE VER."])
         r += 1
         for i, row in enumerate(tools):
-            _data(ws, r, list(row), band=(i % 2 == 1))
+            row = list(row)
+            if _version_key(row[4]) > live:
+                row[3] = "In Development"
+                pending += 1
+            else:
+                n += 1
+            _data(ws, r, row, band=(i % 2 == 1))
             r += 1
-            n += 1
         r += 1                                  # breathing room between sections
     _view(ws, "A2")
-    notes.append(f"  AUTOMATION TOOLS           REBUILT -- {n} tools across "
+    notes.append(f"  AUTOMATION TOOLS           REBUILT -- {n} deployed, "
+                 f"{pending} in development, across "
                  f"{len(T.TOOL_SECTIONS)} workflow sections")
-    return n
+    return n, pending
 
 
 def rebuild_roadmap(wb, notes):
@@ -499,7 +512,7 @@ def sync_version_controller(write):
             f"{n} automated tests, run on every change."
         notes.append(f"  ENGINEERING                test count -> {n}")
 
-    n_tools = rebuild_tools(wb, notes)
+    n_tools, n_pending = rebuild_tools(wb, notes)
     rebuild_roadmap(wb, notes)
     restyle(wb, notes)
 
@@ -507,7 +520,8 @@ def sync_version_controller(write):
     set_pair(ov, "Last Updated", TODAY)
     set_pair(ov, "Automation Tools",
              f"{n_tools} deployed across the 911, 922 and 902 production "
-             f"workflows plus shared quality, estimating and shop tools")
+             f"workflows plus shared quality, estimating and shop tools"
+             + (f", with {n_pending} more in development" if n_pending else ""))
     # The summary still claimed two workflows after 902 and quality shipped.
     set_pair(ov, "Supported Workflows",
              "911 QTDR Production Packages  |  922 QTDR Pallet Packages  |  "

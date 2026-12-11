@@ -1,4 +1,4 @@
-# TechDeck v0.8.12 - Where You Left Off
+# TechDeck v0.8.13 - Plate Times
 
 [![Tests](https://github.com/OzymandiasOne/TechDeck/actions/workflows/tests.yml/badge.svg)](https://github.com/OzymandiasOne/TechDeck/actions/workflows/tests.yml)
 
@@ -6,6 +6,58 @@
 for Electric Boat ASA manufacturing workflows
 to colleagues who can't run Python directly. No installs, no PATH changes - just run
 the `.exe`.
+
+---
+
+## What's New in v0.8.13 - Plate Times
+
+Most of this update came from your feedback. Thank you for keeping it coming :)
+
+### New app: 911 Plate Times
+
+You pick a job or quote folder and it gives you the plate cut time for every
+nest in it, straight from the nest packages. It's made for work that comes with
+no EB batch list, like Rhoads jobs and EB's own quotes.
+
+- It looks through the subfolders and reads every nest package it finds:
+  thickness, part numbers, quantities and work orders. A PDF that holds several
+  packages is split into each one.
+- The times are worked out the same way 911 SSPO Award Review does it, in a
+  workbook with the same columns. The columns only a batch list can fill (due
+  dates, scope of work, planner code and so on) are there but empty.
+- A nest saved more than once in the folder is only counted once. The newest
+  file is used, and a copy that disagrees with it puts a flag on the rows.
+- Anything marked OBSOLETE or kept in an archive folder is skipped, and the
+  console names it.
+- It only times plate. Tube, angle, bar and strip nests go on a Non-Plates
+  sheet with no time.
+
+The workbook, `911 PLATE TIMES - <folder> - <date>.xlsx`, lands in the folder
+you picked: a Plates sheet with a row per part and each nest's cut time below,
+and a Working Forecast Input sheet with a row per nest.
+
+The times come from finished D911 jobs. Nobody has compared them with a
+finished Rhoads job yet.
+
+### 911 SSPO Award Review
+
+The Work Order column is now wide enough to read. The table of nests under the
+rows made Excel fit the first four columns to it, which left the work orders
+about 5 characters wide.
+
+### 922 Production Packets
+
+Step 2 now finds the 1Ds in the batch's TechDeck Packets folder on its own, so
+it no longer asks you for a folder. If there are no 1Ds there yet, step 2 is
+skipped, so you can leave it checked on a batch's first run. If the 1Ds are
+there but none of them fit one of the batch's packets, the run stops and says
+so.
+
+### Fixes
+
+- TechDeck could freeze while you picked a file or folder with the Sentry
+  Drone. That's fixed now.
+- My House: the moon now comes out on the Fireworks background.
 
 ---
 
@@ -1787,6 +1839,7 @@ Explorer and on pinned shortcuts.
 | 911 Sketch Extractor | Extracts part sketch data with 17-column output and weight consolidation |
 | 911 Inspection Dimensions | Reads every PART SKETCH drawing in a batch and fills each part's dimensions straight onto its inspection sheet, so the numbers don't have to be typed off the paper. Only the coloured nominal boxes get written - the sheet still works out its own min and max - and a tab you have already filled in is never touched, so it is safe to run again. Logs lengths, radii (R .40), chamfers, snipes, and the weld preps (the KB codes, with the side each one applies to); leaves out anything marked REF and anything that is part of a note on the drawing (both listed separately so you can see them). Also pulls the part number, work order, size and FAB DIM off the title block, and flags any drawing it could not read so nothing goes missing quietly |
 | 911 SSPO Award Review | (Formerly 911 Runtime Estimator.) Runs off an award package (folder of order folders); estimates plate cutting time from actual D911 throughput (a pieces-per-hour table by thickness band derived from 18.5 months of closed actuals - includes setup/handling) plus stock/material from each nest's packet PDF - the old exact-linear-inch times (each work order's DXF geometry / a thickness-driven feed rate) still computed as far-right reference columns - and writes one workbook with Plates and Non-Plates sheets (data table + real Excel PivotTable each), a Shape Ft Req sheet totalling each shape nest's stock feet (Summary-of-Batches lengths / 12, rounded up per length) for receiving, and a Working Forecast Input sheet (per-nest Source Material / Pieces / Orders from the nest packet, shape Total Ft Req, blank REM columns) that copy-pastes straight into the Working Forecast List |
+| 911 Plate Times | Plate cut times from nest packages alone, for jobs that come with no batch list. Same times and columns as 911 SSPO Award Review |
 | 911 SSPO Invoicing Prep | Takes a copy of the whole SSPO pricing master plus a close-out date range (on Firm VPD) and splits the range's rows into one workbook per Batch + Nest (each in its own "BATCH NEST Invoicing Docs" folder), each with the split rows + price total on tab 1 and a generated ASA Invoice Supplement on tab 2 (PO / PO Line auto-filled from the Working Forecast List), plus the two top-level weekly reports: "D911 Workorder Close Outs" (Scheduling Group set to Closed) and the full "D911 Workorder Material Status" listing |
 | 911 Baked Beans Wild Ride | Consolidates a folder of filled NC-calc pricing sheets into one review list (DYPN, Batch, Nest, Total Bevels, Total Complex Bevels, Total Cut Lin per part + totals row, sorted by batch/nest/part), saved into that same folder and named from the batch + nest the sheets themselves declare |
 | 911 LST Organizer | Pulls the .lst files for the parts on a nest's 1D cutting diagram into the nest's PRODUCTION PAPERWORK\LST folder - cross-batch parts are resolved to their source batch automatically |

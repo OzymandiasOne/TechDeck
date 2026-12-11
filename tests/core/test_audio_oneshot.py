@@ -54,6 +54,8 @@ class FakeEffect:
     def __init__(self):
         self._status = FakeEffect.initial_status
         self.plays = 0
+        self.deleted = 0
+        self.still_playing = 0                # answers "playing" this many times
         self.loop_count = None
         self.statusChanged = FakeSignal()
         FakeEffect.made.append(self)
@@ -64,6 +66,11 @@ class FakeEffect:
     def setLoopCount(self, n): self.loop_count = n
     def status(self): return self._status
     def play(self): self.plays += 1
+    def deleteLater(self): self.deleted += 1
+
+    def isPlaying(self):
+        self.still_playing -= 1
+        return self.still_playing >= 0
 
     def become(self, status):
         """Drive a status transition, as the Qt backend would."""
@@ -126,6 +133,64 @@ def test_a_failed_load_never_plays(mgr):
     effect.become(FakeStatus.Error)
     assert effect.plays == 0
     assert effect not in m._active                # and it is not held forever
+    assert effect.deleted == 1
+
+
+def test_a_finished_sound_is_deleted_not_left_for_the_garbage_collector(mgr):
+    """Left behind, it kept its speaker connection until the collector ran, and
+    that was in the middle of loading another sound (froze TechDeck for good,
+    2026-12-03)."""
+    m, sound_id = mgr
+    m.play(sound_id)
+    effect = FakeEffect.made[-1]
+    effect.become(FakeStatus.Ready)
+    assert effect not in m._active
+    assert effect.deleted == 1
+
+
+def test_a_long_sound_is_not_cut_short(mgr, monkeypatch):
+    m, sound_id = mgr
+    waits = []
+    monkeypatch.setattr(audio_manager.QTimer, "singleShot",
+                        staticmethod(lambda ms, fn: waits.append((ms, fn))))
+    m.play(sound_id)
+    effect = FakeEffect.made[-1]
+    effect.still_playing = 2
+    effect.become(FakeStatus.Ready)
+    while waits:
+        assert effect.deleted == 0, "deleted while it was still playing"
+        waits.pop(0)[1]()
+    assert effect.deleted == 1 and effect.still_playing < 0
+
+
+def test_a_sound_that_never_stops_reporting_playing_is_still_let_go(mgr):
+    """Unplug the speakers mid-sound and Qt may never say it finished."""
+    m, sound_id = mgr
+    m.play(sound_id)
+    effect = FakeEffect.made[-1]
+    effect.still_playing = 10 ** 6
+    effect.become(FakeStatus.Ready)
+    assert effect.deleted == 1 and effect not in m._active
+
+
+def test_a_real_finished_sound_leaves_memory_without_the_collector(qapp):
+    """The real Qt object: the Python side is in a reference cycle, so this is
+    only true because the Qt side is deleted on purpose."""
+    import gc
+
+    import shiboken6
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtMultimedia import QSoundEffect
+
+    gc.disable()
+    try:
+        effect = QSoundEffect()
+        audio_manager.dispose(effect)
+        QCoreApplication.sendPostedEvents(effect, QEvent.Type.DeferredDelete)
+        assert not shiboken6.isValid(effect)
+        audio_manager.dispose(effect)             # twice is harmless
+    finally:
+        gc.enable()
 
 
 def test_an_ambient_loop_is_not_restarted_by_a_later_ready(mgr):
@@ -149,3 +214,16 @@ def test_sound_disabled_plays_nothing(mgr):
     m.play(sound_id)
     assert m.play_loop_effect(sound_id) is None
     assert FakeEffect.made == []
+
+
+def test_every_sound_is_made_by_the_audio_manager():
+    """It is the one place that also deletes them. A QSoundEffect built
+    anywhere else goes back to waiting for the garbage collector."""
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[2]
+    made = {path.relative_to(root).as_posix()
+            for top in ("techdeck", "plugins")
+            for path in (root / top).rglob("*.py")
+            if "QSoundEffect(" in path.read_text(encoding="utf-8",
+                                                 errors="ignore")}
+    assert made == {"techdeck/core/audio_manager.py"}

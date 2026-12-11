@@ -189,6 +189,13 @@ def _find(page, needle):
     return hits[0] if hits else None
 
 
+# What the nesting software titles every 1D. The 1Ds share a folder with the
+# drawing binders step 1 writes, and a drawing prints an `HSS ...` line too, so
+# the material line alone cannot tell the two apart. On batches 506-519 all 131
+# 1Ds carry this and none of the 172 other PDFs do.
+ONE_D_TITLE = "CUTTING PATTERN DIAGRAM"
+
+
 def _material_of(page):
     """The `HSS ...` material line a 1D prints under its title."""
     for line in page.get_text().split("\n"):
@@ -581,8 +588,14 @@ def bind(dest: Path, pages, log):
         out.close()
 
 
-def match_1ds(folder: Path, packets, log):
+def match_1ds(folder: Path, packets, log, cancel_event=None):
     """{packet name: 1D pdf} for the sheets Carrie made.
+
+    `folder` is the batch's own TechDeck Packets folder, where step 1 also
+    keeps its drawing binders. Those are not 1Ds and are passed over quietly
+    (`ONE_D_TITLE`). A folder with no 1D in it at all returns {} without a
+    warning per packet: the batch is not nested yet, and the caller says so
+    once.
 
     Matched on the file NAME first, because she names them after the packet
     (`1.1.pdf`, `SAW.2.pdf`) - that is the contract the cutting list sets up.
@@ -590,31 +603,38 @@ def match_1ds(folder: Path, packets, log):
     inside it instead, so a renamed file still lands rather than vanishing.
     """
     by_name, leftovers = {}, []
-    for p in sorted(Path(folder).glob("*.pdf")):
+    for p in sdk.files_in(folder, ".pdf"):
         stem = p.stem.strip().upper()
         if stem in packets:
             by_name[stem] = p
-        else:
-            leftovers.append(p)
+            continue
+        sdk.raise_if_cancelled(cancel_event)
+        try:
+            sdk.ensure_local(p)
+            with fitz.open(sdk.long_path(str(p))) as doc:
+                page = doc[0]
+                if ONE_D_TITLE in page.get_text().upper():
+                    leftovers.append((p, (_material_of(page) or "").upper()))
+        except Exception as e:
+            log(f"WARNING: {p.name} could not be read ({e}) - if it is a 1D, "
+                f"it is not in a binder")
 
+    if not by_name and not leftovers:
+        return {}
+
+    found = len(by_name) + len(leftovers)
     missing = [k for k in packets if k not in by_name]
     if leftovers and missing:
         wanted = {packets[k]["material"].upper(): k for k in missing}
-        for p in list(leftovers):
-            try:
-                sdk.ensure_local(p)
-                doc = fitz.open(sdk.long_path(str(p)))
-                material = (_material_of(doc[0]) or "").upper()
-                doc.close()
-            except Exception:
-                continue
+        for entry in list(leftovers):
+            p, material = entry
             if material in wanted and wanted[material] not in by_name:
                 by_name[wanted[material]] = p
-                leftovers.remove(p)
+                leftovers.remove(entry)
                 log(f"  {p.name} matched to packet {wanted[material]} by its "
                     f"material line, not its name")
 
-    for p in leftovers:
+    for p, _material in leftovers:
         log(f"WARNING: {p.name} does not match any of this batch's packets - "
             f"it is not in a binder")
     for k in packets:
@@ -622,6 +642,13 @@ def match_1ds(folder: Path, packets, log):
             log(f"WARNING: no 1D for packet {k} "
                 f"({packets[k]['material']}) - that material is missing from "
                 f"its binder")
+    if not by_name:
+        # 1Ds are there and none of them fit: that is not "not nested yet"
+        raise sdk.UserFacingError(
+            f"None of the {found} 1D(s) in {Path(folder).name} match one of "
+            f"this batch's packets.",
+            "Name each 1D after its packet (1.1.pdf, SAW.2.pdf), then run "
+            "this again. The console names each 1D that did not match.")
     return by_name
 
 
@@ -675,7 +702,7 @@ def read_cutting_list(path: Path, log):
 def packet_drawings(folder: Path):
     """{packet: the bound drawing PDF step 1 wrote for it}."""
     out = {}
-    for p in sorted(Path(folder).glob("*.pdf")):
+    for p in sdk.files_in(folder, ".pdf"):
         m = PACKET_RE.match(p.stem)
         if m:
             out.setdefault(m.group(1).upper(), p)

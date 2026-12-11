@@ -1,9 +1,9 @@
 ﻿; TechDeck Installer Script
-; Version 0.8.12 - Invoicing Prep's close-out dates pick up after the last close-out and PARTIAL 1 matches the blank first shipment; 911 Setup and every Excel/Word app wait for a busy Office app; a BEND? note is a question in FormingFinder and Batch Auditor
+; Version 0.8.13 - NEW 911 Plate Times (plate cut times from nest packages, no batch list); 922 Production Packets step 2 finds the 1Ds itself; the Sentry Drone freeze; Award Review's Work Order column; the moon on the Fireworks background
 ; Requires Inno Setup 6.0 or later
 
 #define MyAppName "TechDeck"
-#define MyAppVersion "0.8.12"
+#define MyAppVersion "0.8.13"
 #define MyAppPublisher "Anthony Siebenmorgen"
 #define MyAppURL "https://github.com/OzymandiasOne/TechDeck"
 #define MyAppExeName "TechDeck.exe"

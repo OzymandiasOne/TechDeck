@@ -2423,6 +2423,26 @@ def is_dir(path) -> bool:
     return os.path.isdir(long_path(path))
 
 
+def files_in(folder, suffix: str = "") -> list:
+    """The files directly inside `folder`, sorted, long-path safe.
+
+    `Path(folder).glob("*.pdf")` lists through the plain path, so past the
+    260-character cap it can come back empty for a folder full of files - and
+    "no files" usually reads as "nothing to do yet", not as an error. This
+    lists through `long_path` and hands back ordinary Paths under `folder`.
+
+    `suffix` keeps names ending in it, any case (".pdf"). A folder that is
+    not there gives []. Not recursive."""
+    folder = Path(folder)
+    try:
+        with os.scandir(long_path(folder)) as entries:
+            names = [e.name for e in entries if e.is_file()]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    want = suffix.lower()
+    return sorted(folder / n for n in names if n.lower().endswith(want))
+
+
 
 
 

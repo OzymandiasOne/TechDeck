@@ -312,3 +312,26 @@ def test_predicates_agree_with_pathlib_on_short_paths(tmp_path):
     f.write_text("x", encoding="utf-8")
     assert (sdk.exists(f), sdk.is_file(f), sdk.is_dir(f)) == (True, True, False)
     assert (sdk.exists(tmp_path), sdk.is_dir(tmp_path)) == (True, True)
+
+
+# ── files_in() ───────────────────────────────────────────────────────────────
+
+@WIN_ONLY
+def test_files_in_lists_a_folder_past_max_path(tmp_path):
+    """922 Production Packets reads the 1Ds out of a folder it builds the path
+    to itself. A listing that comes back empty there reads as 'not nested
+    yet', so step 2 would be skipped with the 1Ds right there."""
+    deep = sdk.ensure_dir(_deep_dir(tmp_path))
+    for name in ("1.1.pdf", "SAW.2.PDF", "notes.txt"):
+        with open(sdk.long_path(deep / name), "w", encoding="utf-8") as fh:
+            fh.write("x")
+    sdk.ensure_dir(deep / "sub.pdf")          # a folder, not a file
+
+    got = sdk.files_in(deep, ".pdf")
+    assert [p.name for p in got] == ["1.1.pdf", "SAW.2.PDF"]
+    assert all(p.parent == deep for p in got)  # plain paths, no prefix
+    assert len(sdk.files_in(deep)) == 3
+
+
+def test_files_in_a_missing_folder_is_empty(tmp_path):
+    assert sdk.files_in(tmp_path / "not-there", ".pdf") == []

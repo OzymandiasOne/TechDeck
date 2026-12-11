@@ -70,7 +70,7 @@ def rig(mod, monkeypatch, tmp_path):
         calls.append(("one", do_list, do_packets, more_to_come))
 
     def step_two(params, settings, log, batch_no, batch_path, root, progress,
-                 cancel, options=None):
+                 cancel, options=None, after_step_one=False):
         calls.append(("two",))
         seen_options.append(options)
         return True
@@ -106,12 +106,12 @@ def test_every_step_starts_ticked(mod):
                       mod.STEP_BINDERS: True}
 
 
-def test_the_window_says_to_untick_step_two_on_a_first_run(rig, mod):
-    """Everything on means a batch's first run asks for 1Ds that are not
-    nested yet. The window has to say so where it is read."""
+def test_the_window_says_where_step_two_looks_for_the_1ds(rig, mod):
+    """Nothing asks for the folder any more, so the window is where a person
+    learns which one it is."""
     go, _calls = rig
     console, _cancel = go({mod.STEP_LIST})
-    assert "first run" in console.kwargs["subtext"]
+    assert mod.PACKETS_SUBFOLDER in console.kwargs["subtext"]
 
 
 def test_the_window_is_not_sticky(mod):
@@ -257,7 +257,8 @@ def two(mod, monkeypatch, tmp_path):
 
     Three packets: 1.1 on pallet 1, 2.1 on pallet 2 and SAW.1. Returns
     (call, seen, dirs) where
-    `seen` counts what was asked for and written.
+    `seen` counts what was asked for and written. Step 2 must never ask for
+    a folder, so the picker is an error here.
     """
     batch = tmp_path / "Batch 999"
     packets_dir = (batch / "Batch 999 - Documentation" / mod.PACKETS_FOLDER
@@ -271,11 +272,17 @@ def two(mod, monkeypatch, tmp_path):
         "SAW.1": {"serial": "218002101", "pallet": mod.SAW_PALLET,
                   "material": "HSS 5.0 X 5.0 X 0.50 NOM (SAW CUT)"},
     }
-    seen = {"asked": 0, "annotated": [], "covers": [], "bound": {}}
+    seen = {"looked_in": [], "annotated": [], "covers": [], "bound": {},
+            "one_ds": {"1.1": pathlib.Path("1.1.pdf"),
+                       "2.1": pathlib.Path("2.1.pdf"),
+                       "SAW.1": pathlib.Path("SAW.1.pdf")}}
 
-    def ask(params, title, start=""):
-        seen["asked"] += 1
-        return str(tmp_path / "my 1ds")
+    def ask(*_a, **_k):
+        raise AssertionError("step 2 asked for a folder")
+
+    def match_1ds(folder, pk, log, cancel_event=None):
+        seen["looked_in"].append(folder)
+        return seen["one_ds"]
 
     def annotate(src, dest, info, saw, log):
         seen["annotated"].append(dest.name)
@@ -292,9 +299,7 @@ def two(mod, monkeypatch, tmp_path):
     monkeypatch.setattr(mod.rs, "read_cutting_list", lambda path, log: packets)
     monkeypatch.setattr(mod.sdk, "request_directory", ask)
     monkeypatch.setattr(mod.rs, "read_tracker", lambda *a: {})
-    monkeypatch.setattr(mod.rs, "match_1ds", lambda folder, pk, log: {
-        "1.1": pathlib.Path("1.1.pdf"), "2.1": pathlib.Path("2.1.pdf"),
-        "SAW.1": pathlib.Path("SAW.1.pdf")})
+    monkeypatch.setattr(mod.rs, "match_1ds", match_1ds)
     monkeypatch.setattr(mod.rs, "annotate", annotate)
     monkeypatch.setattr(mod, "_organizer", lambda *a: tmp_path / "org.xlsx")
     monkeypatch.setattr(mod, "read_cover_blocks", lambda path, log: {
@@ -321,9 +326,11 @@ def _only(mod, *on):
 
 
 def test_step_two_with_everything_selected_builds_all_of_it(two):
-    call, seen, _dirs = two
+    call, seen, (marked_dir, _covers) = two
     _run_dir, written, have, total = call(None)
-    assert seen["asked"] == 1
+    # Carrie, 2026-12-03: "they'll always be in the 'TechDeck Packets' folder"
+    assert seen["looked_in"] == [marked_dir.parent.parent]
+    assert seen["looked_in"][0].name == "TechDeck Packets"
     assert sorted(seen["annotated"]) == ["1.1.pdf", "2.1.pdf", "SAW.1.pdf"]
     assert sorted(seen["covers"]) == ["_1.pdf", "_2.pdf", "_SAW.pdf"]
     assert seen["bound"] == {"PALLET 1.pdf": ["_1.pdf", "1.1.pdf"],
@@ -335,7 +342,7 @@ def test_step_two_with_everything_selected_builds_all_of_it(two):
 def test_the_folders_alone_mark_up_and_build_covers_but_bind_nothing(two, mod):
     call, seen, _dirs = two
     _run_dir, written, have, total = call(_only(mod, mod.STEP2_PREP))
-    assert seen["asked"] == 1
+    assert len(seen["looked_in"]) == 1
     assert sorted(seen["annotated"]) == ["1.1.pdf", "2.1.pdf", "SAW.1.pdf"]
     assert sorted(seen["covers"]) == ["_1.pdf", "_2.pdf", "_SAW.pdf"]
     assert seen["bound"] == {} and written == []
@@ -360,7 +367,7 @@ def test_one_binder_alone_uses_what_is_already_in_the_two_folders(two, mod):
     (covers_dir / "_1.pdf").write_bytes(b"x")
 
     _run_dir, written, have, total = call(_only(mod, "binder_1"))
-    assert seen["asked"] == 0
+    assert seen["looked_in"] == []
     assert seen["annotated"] == [] and seen["covers"] == []
     assert seen["bound"] == {"PALLET 1.pdf": ["_1.pdf", "1.1.pdf"]}
     # counted over pallet 1 only: pallet 2 and SAW were not asked for, so
@@ -373,7 +380,7 @@ def test_a_binder_with_no_marked_up_1d_on_disk_is_counted_short(two, mod):
     writing nothing."""
     call, seen, _dirs = two
     _run_dir, written, have, total = call(_only(mod, "binder_2"))
-    assert seen["asked"] == 0
+    assert seen["looked_in"] == []
     assert (have, total) == (0, 1)
     assert written == []
 
@@ -385,11 +392,43 @@ def test_a_pallet_the_window_has_no_row_for_is_still_bound(two, mod,
     packets = {"4.1": {"serial": "218019941", "pallet": "4",
                        "material": "HSS 2.0 X 2.0 X 0.188 NOM"}}
     monkeypatch.setattr(mod.rs, "read_cutting_list", lambda path, log: packets)
-    monkeypatch.setattr(mod.rs, "match_1ds", lambda folder, pk, log: {
-        "4.1": pathlib.Path("4.1.pdf")})
     call, seen, _dirs = two
+    seen["one_ds"] = {"4.1": pathlib.Path("4.1.pdf")}
     call(_only(mod, mod.STEP2_PREP))
     assert "PALLET 4.pdf" in seen["bound"]
+
+
+# ── a batch whose 1Ds are not nested yet ────────────────────────────────────
+
+def test_no_1ds_yet_writes_nothing(two):
+    """A binder of nothing but its cover page looks finished on the printer."""
+    call, seen, _dirs = two
+    seen["one_ds"] = {}
+    assert call(None) is None
+    assert seen["covers"] == [] and seen["bound"] == {}
+
+
+def _wrap_up(mod, monkeypatch, after_step_one):
+    monkeypatch.setattr(mod, "_step_two", lambda *a, **k: None)
+    said, cancel = [], threading.Event()
+    ok = mod._run_step_two({}, {}, said.append, "999", pathlib.Path("."), None,
+                           lambda _p: None, cancel,
+                           after_step_one=after_step_one)
+    return ok, "\n".join(said), cancel
+
+
+def test_a_first_run_with_everything_on_ends_as_a_good_run(mod, monkeypatch):
+    """Everything starts selected, so this is what an untouched window does on
+    a new batch. It must not read as cancelled or failed."""
+    ok, said, cancel = _wrap_up(mod, monkeypatch, after_step_one=True)
+    assert ok is True and not cancel.is_set()
+    assert "Step 2 skipped" in said
+    assert "NEXT: nest" in said and mod.PACKETS_SUBFOLDER in said
+
+
+def test_step_two_alone_with_no_1ds_says_what_is_missing(mod, monkeypatch):
+    with pytest.raises(mod.sdk.UserFacingError, match="no 1Ds"):
+        _wrap_up(mod, monkeypatch, after_step_one=False)
 
 
 # ── the report on a run that skipped the packet drawings ────────────────────

@@ -99,6 +99,30 @@ _SOUND_FILES: Dict[str, str] = {
 }
 
 
+# A finished sound is looked at this long after it starts, then once a second
+# until it has gone quiet. The count is a ceiling for a sound whose speakers
+# vanished mid-play and which would otherwise report "playing" for ever.
+_FIRST_CHECK_MS = 4000
+_RECHECK_MS = 1000
+_MAX_CHECKS = 30
+
+
+def dispose(effect) -> None:
+    """Delete a finished QSoundEffect from the event loop.
+
+    Dropping the last reference is NOT enough. The handlers in play() and
+    play_loop_effect() refer to each other and to the effect, so a finished
+    sound sat in memory, still holding its speaker connection, until Python's
+    garbage collector came by - at any moment, including halfway through
+    loading the next sound. On 2026-12-03 TechDeck froze for good at exactly
+    that point. deleteLater() ends it at a moment Qt chooses.
+    """
+    try:
+        effect.deleteLater()
+    except RuntimeError:
+        pass                        # Qt already deleted it
+
+
 class _AudioRelay(QObject):
     """QObject relay so worker threads can marshal play() to the main thread."""
     @Slot(str)
@@ -199,8 +223,7 @@ class AudioManager:
             if connected:
                 safe_disconnect(effect.statusChanged, _on_status)
             effect.play()
-            # Release our reference a few seconds after playback starts
-            QTimer.singleShot(4000, lambda: self._release(effect))
+            QTimer.singleShot(_FIRST_CHECK_MS, lambda: self._retire(effect))
 
         def _on_status():
             status = effect.status()
@@ -259,8 +282,9 @@ class AudioManager:
     def play_loop_effect(self, sound_id: str, *, volume_scale: float = 1.0):
         """Loop a WAV forever via QSoundEffect (no QMediaPlayer/ffmpeg backend,
         so no codec banner in the console and reliable in the frozen build).
-        Returns the QSoundEffect (call .stop() to end it) or None. Use for
-        short ambient beds; ``volume_scale`` multiplies the app volume."""
+        Returns the QSoundEffect or None. End it with .stop() and then
+        ``dispose(effect)``. Use for short ambient beds; ``volume_scale``
+        multiplies the app volume."""
         if not self._enabled:
             return None
         filename = _SOUND_FILES.get(sound_id)
@@ -304,11 +328,25 @@ class AudioManager:
 
     # ── Internal ────────────────────────────────────────────────────────────
 
+    def _retire(self, effect: QSoundEffect, checks: int = _MAX_CHECKS) -> None:
+        """Release a sound once it has finished. Some run past the first check
+        (the drone's impact is 5 s, Buddy's guitar 6 s) and must not be cut."""
+        try:
+            playing = effect.isPlaying()
+        except RuntimeError:
+            playing = False         # Qt already deleted it
+        if playing and checks > 0:
+            QTimer.singleShot(_RECHECK_MS,
+                              lambda: self._retire(effect, checks - 1))
+            return
+        self._release(effect)
+
     def _release(self, effect: QSoundEffect) -> None:
         try:
             self._active.remove(effect)
         except ValueError:
-            pass
+            return                  # released already
+        dispose(effect)
 
 
 def get_audio_manager() -> AudioManager:

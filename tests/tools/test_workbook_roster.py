@@ -146,6 +146,34 @@ def test_view_reset_clears_the_saved_scroll_position():
         assert sel.activeCell == "A3", "selection left below the frozen rows"
 
 
+def test_unreleased_tool_is_not_counted_as_deployed(monkeypatch):
+    """A tool is logged the day it is finished, which can be a release ahead
+    of what colleagues have. The sheet is titled DEPLOYED, so a tool whose
+    first version is newer than the app's must read "In Development" and stay
+    out of the OVERVIEW count. 911 Plate Times broke this: "30 deployed" while
+    0.8.12, with 29, was the live build.
+    """
+    import openpyxl
+
+    import sync_tracking_workbooks as S
+
+    monkeypatch.setattr(S, "CURRENT_VERSION", "0.8.12")
+    monkeypatch.setattr(S.T, "TOOL_SECTIONS", [("SECTION", [
+        ("Old Tool", "does", "how", "Active", "0.8.6.13"),
+        ("Live Tool", "does", "how", "Active", "0.8.12"),
+        ("Next Tool", "does", "how", "Active", "0.8.13"),
+    ])])
+    wb = openpyxl.Workbook()
+    wb.active.title = "AUTOMATION TOOLS"
+
+    assert S.rebuild_tools(wb, []) == (2, 1)
+    status = {row[0]: row[3] for row in
+              wb["AUTOMATION TOOLS"].iter_rows(values_only=True)
+              if row[0] in ("Old Tool", "Live Tool", "Next Tool")}
+    assert status == {"Old Tool": "Active", "Live Tool": "Active",
+                      "Next Tool": "In Development"}
+
+
 def test_test_count_does_not_double_quiet_pytest():
     """pytest.ini already sets `addopts = -q`. Passing another -q makes it -qq,
     which suppresses the summary line test_count() reads -- so it returned 0 on

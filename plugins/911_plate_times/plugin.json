@@ -1,0 +1,46 @@
+{
+  "id": "911_plate_times",
+  "name": "911 Plate Times",
+  "description": "Plate cut times from nest packages alone, for jobs that come with no batch list. Pick the job folder; the app finds every nest package in it, works out the cut time from thickness and piece count, and writes a workbook with the same columns as 911 SSPO Award Review. Columns only a batch list can fill are left empty.",
+  "version": "1.0.0",
+  "author": "Anthony Sieben",
+  "family": "911",
+  "details": {
+    "setup": [
+      "Have the job folder with the nest package PDFs in it. You do not need a batch list."
+    ],
+    "how_it_works": [
+      "Pick the job folder. The app looks through its subfolders and finds the nest packages for you.",
+      "It reads the thickness and the parts off each package and works out the cut time the same way 911 SSPO Award Review does.",
+      "If a nest is saved more than once, it is counted once."
+    ],
+    "output": [
+      "One workbook in the folder you picked, with a row for each part and the cut time for each nest below.",
+      "Columns that come from a batch list are there but empty."
+    ]
+  },
+  "requires_admin": false,
+  "requires_main_thread": false,
+  "settings": {
+    "fields": [
+      {
+        "key": "output_dir",
+        "type": "directory",
+        "label": "Output Directory (optional)",
+        "description": "Where to save the workbook. Leave blank to save it in the folder you pick when the app runs.",
+        "placeholder": "C:\\Users\\YourName\\Desktop",
+        "required": false,
+        "default": ""
+      },
+      {
+        "key": "sentry_drone",
+        "type": "boolean",
+        "label": "Sentry Drone mode",
+        "description": "Pick the file or folder through the targeting-drone kill-cam - crosshair cursor, lock-on, and a railgun strike on the target. Off = a normal Explorer dialog. Buy the Sentry Drone at Woogy's Emporium; set every app at once from My Stuff.",
+        "required": false,
+        "default": false,
+        "hidden_unless_unlocked": "toy_sentry_drone"
+      }
+    ]
+  }
+}

@@ -45,6 +45,7 @@ PLUGIN_ICON_KEYS = {
     "911_scripting_prep":   "clipboard",
     "911_sketch_extractor": "sym_picture",
     "911_sspo_award_review": "stopwatch",
+    "911_plate_times":      "sonic_the_hedgehog",
     "922_pallet_stamper":   "stamp",
     "922_difficulty_stamper": "caution",
     "922_formingfinder":    "futurama_bender",
