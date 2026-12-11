@@ -2,7 +2,7 @@
   "id": "922_production_packets",
   "name": "922 Production Packets",
   "description": "Builds the tube cutting list a batch feeds into the 1D cutting optimizer",
-  "version": "1.18.0",
+  "version": "1.19.0",
   "author": "Anthony Sieben",
   "family": "922",
   "icon": "icon.png",
@@ -13,10 +13,10 @@
     "setup": [
       "The batch's PO H<batch> Pallet & Rod Organizer must be filled out - the pallets and source materials come straight off it.",
       "The order folders need their shop prints. Lengths are read off the assembly drawing where a tube belongs to one, and off the tube's own sheet where it doesn't.",
-      "Nothing else. The app only reads; it writes one workbook and one report."
+      "Close the EB 922 Material Use Tracker before you run it - it adds the batch's sheet to it, and can't while the file is open. Everything else it only reads."
     ],
     "how_it_works": [
-      "A window lists two steps, one for each half of the job, with everything selected. Click a step's name to show its options. Step 1 holds Build the cutting list and Bind the packet drawings. Step 2 builds the production run binders, and it's skipped on its own until your 1Ds are in the batch's TechDeck Packets folder. Clear anything you want to skip, then click Run Selected.",
+      "A window lists two steps, one for each half of the job, with everything selected. Click a step's name to show its options. Step 1 holds Make the tracker sheet, Build the cutting list and Bind the packet drawings. Step 2 builds the production run binders, and it's skipped on its own until your 1Ds are in the batch's TechDeck Packets folder. Clear anything you want to skip, then click Run Selected.",
       "Under step 2: the marked-up 1Ds and cover sheets together, then a checkbox for each binder - PALLET 1, PALLET 2, PALLET 3 and SAW TUBES. One you clear is left as it is on disk, and the binders use what is already there.",
       "You pick the Batch folder.",
       "It reads every tube on the batch off the Pallet Organizer and groups them by source material and pallet - 1, 2, 3, and SAW on its own.",
@@ -25,6 +25,7 @@
       "Rows 1 and 2 of every sheet are the Pallet Organizer's own words, so the material line reads exactly as it does there, SAW CUT and all."
     ],
     "output": [
+      "The batch's sheet in the EB 922 Material Use Tracker, after the batch before it, with PALLET, ITEM, QTY, SIZE and LENGTH filled in. LENGTH lists the pieces of that material likely still in the shop, shortest first: a plain number is the drop the shop reported, and a number in stars (*70*, or *~70* when the length was an estimate) is the estimate from a batch that hasn't come back yet. Pick one and fill in the TAG yourself. A material on a second pallet says goob. A batch that already has its sheet is left alone, and the tracker is backed up on your computer first.",
       "<batch> Tubes.xlsx in the batch's Production Packets folder - one sheet per source material, named after its packet (SAW.4, 2.5). The material number, the batch, the pallet and the total length the sheet needs run across the top, then the parts: Problem?, Parts Id., Length, Quantity, Order. The total is every length times its quantity, added up, and it recalculates if you fill a missing length in by hand.",
       "Where a material fills up one pallet and runs onto the next, the organizer lists it again, and you get a sheet and a binder for each pallet - 1.3, 2.3 and 3.1 for the one size. Which pallet a tube lands on comes from its order number.",
       "The sheets are in packet order - SAW.1, SAW.2, then 1.1, 1.2 and so on through pallets 2 and 3 - so the tabs read in order. The run still checks the batch against the Material Use Tracker and names any material that has no row on it.",

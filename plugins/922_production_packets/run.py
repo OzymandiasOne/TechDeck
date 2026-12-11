@@ -76,7 +76,14 @@ assert _RS_SPEC is not None and _RS_SPEC.loader is not None
 rs = _ilu.module_from_spec(_RS_SPEC)
 _RS_SPEC.loader.exec_module(rs)
 
-VERSION = "1.18.0"
+_TS_SPEC = _ilu.spec_from_file_location(
+    'techdeck_922_tracker_sheet',
+    Path(__file__).resolve().parent / 'tracker_sheet.py')
+assert _TS_SPEC is not None and _TS_SPEC.loader is not None
+ts = _ilu.module_from_spec(_TS_SPEC)
+_TS_SPEC.loader.exec_module(ts)
+
+VERSION = "1.19.0"
 
 PACKETS_FOLDER = "Production Packets"
 PACKETS_SUBFOLDER = "TechDeck Packets"   # our own folder; nothing to overwrite
@@ -1379,6 +1386,7 @@ def _packet_sort(packet):
 # "the first two options nested under one option ... two parent options
 # total"). Step 1's two halves are ticks under it; step 2's ticks are below.
 STEP_ONE = "step_one"
+STEP_TRACKER = "tracker_sheet"
 STEP_LIST = "cutting_list"
 STEP_PACKETS = "packet_drawings"
 STEP_BINDERS = "run_binders"
@@ -1411,14 +1419,19 @@ def _dialog_groups() -> list:
     default for the next run either way.
 
     Two parents, one per run of a batch (v1.17.0, 2026-12-11): step 1's
-    two halves - the cutting list and the packet drawings - are ticks under
-    it, the way step 2's folders and binders are under step 2.
+    jobs are ticks under it, the way step 2's folders and binders are under
+    step 2. The tracker sheet is the first of them (v1.19.0) - it is the
+    first thing Carrie does for a batch, and a batch that already has its
+    sheet is left alone, so leaving it ticked on a re-run costs nothing.
     """
     return [
         {"key": STEP_ONE,
          "label": "Build the production packets (step 1)",
          "checked": True,
          "children": [
+             {"key": STEP_TRACKER,
+              "label": "Make the tracker sheet",
+              "checked": True},
              {"key": STEP_LIST,
               "label": "Build the cutting list",
               "checked": True},
@@ -1470,10 +1483,10 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
     # missing child key means "build it", same as step 2's.
     one = choices.get(STEP_ONE, {})
     one_opts = dict(one.get("options") or {})
-    do_list, do_packets = (
+    do_tracker, do_list, do_packets = (
         bool(one.get("enabled")) and bool(one_opts.get(key, True))
-        for key in (STEP_LIST, STEP_PACKETS))
-    step_one = do_list or do_packets
+        for key in (STEP_TRACKER, STEP_LIST, STEP_PACKETS))
+    step_one = do_tracker or do_list or do_packets
     if one.get("enabled") and not step_one:
         log("Step 1 was selected with nothing under it selected - skipped.")
     do_binders = bool(choices.get(STEP_BINDERS, {}).get("enabled"))
@@ -1501,7 +1514,8 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
         _step_one(params, log, batch_no, batch_path, root_922,
                   (lambda p: progress_callback(p // 2)) if do_binders
                   else progress_callback,
-                  cancel_event, do_list, do_packets, more_to_come=do_binders)
+                  cancel_event, do_list, do_packets, more_to_come=do_binders,
+                  do_tracker=do_tracker)
     if do_binders:
         finished = _run_step_two(
             params, settings, log, batch_no, batch_path, root_922,
@@ -1513,6 +1527,83 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
 
     if console is not None and hasattr(console, "safe_colored_log"):
         console.safe_colored_log("Get out me swamp!", SWAMP_GREEN)
+
+
+def _tracker_groups(tubes, pallet_map, log):
+    """[(pallet, [(serial, organizer text)])] for the tracker sheet, in its
+    order: pallet 1, 2, 3 (and any higher), then SAW; each pallet's materials
+    in the organizer's own order. The serial comes off the PO Info Drop -
+    the organizer's lower half names a material by size, not by serial."""
+    serial_of = {}
+    for t in tubes:
+        serial_of.setdefault(_norm_material(t["desc"]), str(t["serial"]))
+    listed = []
+    for key, entries in pallet_map.items():
+        for e in entries:
+            pallet = SAW_PALLET if e["saw"] else e["pallet"]
+            serial = serial_of.get(key, "")
+            if not serial:
+                log(f"WARNING: tracker sheet - no serial for {e['text']} on "
+                    f"the PO Info Drop; its ITEM is left blank")
+            listed.append((pallet, e["order"], serial, e["text"]))
+    rank = lambda p: (1, 0) if p == SAW_PALLET else (0, int(p) if str(p).isdigit() else 99)
+    groups = {}
+    for pallet, _o, serial, text in sorted(listed, key=lambda x: (rank(x[0]), x[1])):
+        groups.setdefault(pallet, []).append((serial, text))
+    return list(groups.items())
+
+
+def _make_tracker_sheet(params, log, root_922, batch_no, tubes, pallet_map):
+    """The batch's sheet in the EB 922 Material Use Tracker (v1.19.0) - the
+    rules are in tracker_sheet.py. A batch that has its sheet already is
+    left exactly as it is, and anything that stops the sheet being made is
+    a WARNING: the cutting list and the packets still get built."""
+    folder = Path(root_922) / TRACKER_FOLDER if root_922 else None
+    hits = [p for p in (sdk.files_in(folder, ".xlsx") if folder else [])
+            if "MATERIAL USE TRACKER" in p.name.upper()
+            and not p.name.startswith("~$")]
+    if not hits:
+        log(f"WARNING: no Material Use Tracker in '{TRACKER_FOLDER}' - the "
+            f"tracker sheet was not made")
+        sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
+                            "The tracker sheet was not made - no tracker found.")
+        return
+    tracker = hits[0]
+    log(f"Making the tracker sheet for batch {batch_no}...")
+    try:
+        wb = sdk.load_workbook_resilient(tracker, read_only=True,
+                                         data_only=True, log=log)
+        try:
+            if any(n.strip() == str(batch_no) for n in wb.sheetnames):
+                log(f"{tracker.name} already has a sheet for batch {batch_no} "
+                    f"- left exactly as it is")
+                return
+            history = ts.read_history(wb, batch_no)
+        finally:
+            wb.close()
+        rows = ts.plan_rows(_tracker_groups(tubes, pallet_map, log), history)
+        if not any(rows):
+            log("WARNING: the organizer lists no pallet materials - the "
+                "tracker sheet was not made")
+            sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
+                                "The tracker sheet was not made.")
+            return
+        saved = ts.backup(tracker, batch_no, log)
+        log(f"Backed up the tracker first: {saved}")
+        result = ts.write_sheet(tracker, batch_no, rows, log)
+    except Exception as exc:              # PluginCancelled is not an Exception
+        log(f"WARNING: the tracker sheet was not made - {exc}")
+        sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
+                            "The tracker sheet was not made - see the console.")
+        return
+    if result == "exists":
+        log(f"{tracker.name} got a sheet for batch {batch_no} while this ran "
+            f"- left exactly as it is")
+        return
+    shown = sum(1 for r in rows if r)
+    log(f"Tracker sheet '{batch_no}' added to {tracker.name}: {shown} rows. "
+        f"LENGTH lists the pieces likely still in the shop - *starred* ones "
+        f"are estimates from a batch that is not processed yet.")
 
 
 def _say_nest_next(log):
@@ -1577,9 +1668,11 @@ def _run_step_two(params, settings, log, batch_no, batch_path, root_922,
 
 
 def _step_one(params, log, batch_no, batch_path, root_922, progress_callback,
-              cancel_event, do_list, do_packets, more_to_come=False):
-    """Step 1: read every tube's length, then the cutting list workbook and
-    the packet drawings - whichever of the two were ticked - and the report.
+              cancel_event, do_list, do_packets, more_to_come=False,
+              do_tracker=False):
+    """Step 1: the batch's sheet in the Material Use Tracker, then every
+    tube's length, the cutting list workbook and the packet drawings -
+    whichever were ticked - and the report.
 
     The lengths are read either way: the packet drawings need them to know
     which prints belong in the Problem Drawings binder, and the report is
@@ -1592,6 +1685,13 @@ def _step_one(params, log, batch_no, batch_path, root_922, progress_callback,
         raise sdk.UserFacingError(
             f"Batch {batch_no}'s organizer lists no tubes.",
             "Check the PO Info Drop sheet has the batch's orders pasted in.")
+    if do_tracker:
+        _make_tracker_sheet(params, log, root_922, batch_no, tubes, pallet_map)
+    if not (do_list or do_packets):
+        log("Cutting list and packet drawings not selected - nothing else "
+            "to build.")
+        progress_callback(100)
+        return
     progress_callback(12)
 
     # hydrate the shop prints while we group the tubes (Hard Rule 6)

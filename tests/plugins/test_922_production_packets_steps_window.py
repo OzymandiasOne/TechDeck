@@ -7,8 +7,8 @@ flip it back before the next batch.
 
 What is pinned here:
 - the window has two parent steps, one per run of a batch (v1.17.0): step 1
-  holds the cutting list and the packet drawings, step 2 the folders and
-  binders - and every tick starts on;
+  holds the tracker sheet (v1.19.0), the cutting list and the packet
+  drawings, step 2 the folders and binders - and every tick starts on;
 - the ticks decide what runs, and nothing else does (the old setting is gone);
 - closing the window, or ticking nothing, runs nothing and asks for no batch;
 - a run that skipped the packet drawings never reports "0 tubes without a
@@ -60,6 +60,7 @@ def rig(mod, monkeypatch, tmp_path):
     """run() with the batch pick and both halves replaced by recorders."""
     calls = []
     seen_options = []
+    tracker = []
     batch = tmp_path / "Batch 999"
     batch.mkdir()
 
@@ -68,8 +69,9 @@ def rig(mod, monkeypatch, tmp_path):
         return "999", str(batch)
 
     def step_one(params, log, batch_no, batch_path, root, progress, cancel,
-                 do_list, do_packets, more_to_come=False):
+                 do_list, do_packets, more_to_come=False, do_tracker=False):
         calls.append(("one", do_list, do_packets, more_to_come))
+        tracker.append(do_tracker)
 
     def step_two(params, settings, log, batch_no, batch_path, root, progress,
                  cancel, options=None, after_step_one=False):
@@ -90,6 +92,7 @@ def rig(mod, monkeypatch, tmp_path):
         return console, cancel
 
     go.options = seen_options
+    go.tracker = tracker
     return go, calls
 
 
@@ -102,9 +105,10 @@ def test_the_window_has_two_parent_steps_in_run_order(mod):
     groups = mod._dialog_groups()
     assert [g["key"] for g in groups] == [mod.STEP_ONE, mod.STEP_BINDERS]
     assert [c["key"] for c in groups[0]["children"]] == [
-        mod.STEP_LIST, mod.STEP_PACKETS]
+        mod.STEP_TRACKER, mod.STEP_LIST, mod.STEP_PACKETS]
     assert [c["label"] for c in groups[0]["children"]] == [
-        "Build the cutting list", "Bind the packet drawings"]
+        "Make the tracker sheet", "Build the cutting list",
+        "Bind the packet drawings"]
 
 
 def test_every_step_starts_ticked(mod):
@@ -172,6 +176,49 @@ def test_the_cutting_list_can_be_left_alone(rig, mod):
     assert calls == [("pick",), ("one", False, True, False)]
 
 
+def test_the_tracker_sheet_is_made_by_default(rig, mod):
+    """It is the first thing done for a batch, and a batch that has its
+    sheet already is left alone - so it is safe to leave on."""
+    go, calls = rig
+    go({mod.STEP_ONE})
+    assert go.tracker == [True]
+
+
+def test_the_tracker_sheet_can_be_left_alone(rig, mod):
+    go, calls = rig
+    go({mod.STEP_ONE}, sub={mod.STEP_TRACKER: False})
+    assert calls == [("pick",), ("one", True, True, False)]
+    assert go.tracker == [False]
+
+
+def test_the_tracker_sheet_alone_still_runs_step_one(rig, mod):
+    go, calls = rig
+    go({mod.STEP_ONE}, sub={mod.STEP_LIST: False, mod.STEP_PACKETS: False})
+    assert calls == [("pick",), ("one", False, False, False)]
+    assert go.tracker == [True]
+
+
+def test_the_tracker_sheet_alone_reads_no_drawings(mod, monkeypatch, tmp_path):
+    """Making the sheet needs the organizer only; the lengths off every
+    drawing are the slow part and belong to the other two."""
+    made = []
+    monkeypatch.setattr(mod, "_organizer", lambda *a: tmp_path / "org.xlsx")
+    monkeypatch.setattr(mod, "_read_tubes", lambda path, log: (
+        [{"part": "H1-H2-3A", "serial": "218019941", "desc": "2 X 2"}], [], []))
+    monkeypatch.setattr(mod, "_read_pallets", lambda path, log: ({}, {}))
+    monkeypatch.setattr(mod, "_make_tracker_sheet",
+                        lambda *a: made.append(a[3]))
+
+    def no_drawings(*_a, **_k):
+        raise AssertionError("the drawings were read")
+    monkeypatch.setattr(mod.cl, "index_drawings", no_drawings)
+    monkeypatch.setattr(mod.sdk, "prefetch_paths", no_drawings)
+    mod._step_one({}, lambda *_a: None, "999", tmp_path, tmp_path,
+                  lambda _p: None, threading.Event(), False, False,
+                  do_tracker=True)
+    assert made == ["999"]
+
+
 def test_the_packet_drawings_can_be_left_alone(rig, mod):
     go, calls = rig
     go({mod.STEP_ONE}, sub={mod.STEP_PACKETS: False})
@@ -188,7 +235,8 @@ def test_a_tick_under_step_one_does_nothing_while_step_one_is_clear(rig, mod):
 
 def test_step_one_with_nothing_under_it_selected_is_not_run(rig, mod):
     go, calls = rig
-    nothing = {mod.STEP_LIST: False, mod.STEP_PACKETS: False}
+    nothing = {mod.STEP_TRACKER: False, mod.STEP_LIST: False,
+               mod.STEP_PACKETS: False}
     _console, cancel = go({mod.STEP_ONE}, sub=nothing)
     assert calls == [] and cancel.is_set()
 
