@@ -16,8 +16,15 @@ Reads through `private_doc`: publishing strips .claude/ from the public mirror.
 import re
 
 # Ratchet DOWN, never up. Add a skill here when it is shrunk.
+# 2026-12-11: release, plugin and pixel-icon-style shrunk the same way (30-52k
+# each); release split off techdeck-publish, plugin split off techdeck-plugin-debug.
 BUDGETS = {
     "techdeck-release-notes": 13_000,
+    "techdeck-release": 11_500,
+    "techdeck-publish": 7_000,
+    "techdeck-plugin": 11_500,
+    "techdeck-plugin-debug": 6_000,
+    "pixel-icon-style": 11_000,
 }
 
 
@@ -36,11 +43,13 @@ def test_skills_are_within_budget(private_doc):
 
 
 def test_named_examples_exist(private_doc):
-    """Every reference-*.md a skill tells Claude to read must be next to it -
-    an example moved to archive/ while still named is a dead pointer."""
+    """Every side file a skill tells Claude to read (`reference-*.md`,
+    `reference/*.md`, `archive/*.md`) must exist - a file moved while still
+    named is a dead pointer, and the detail behind it is lost."""
     for name in BUDGETS:
         folder = private_doc(f".claude/skills/{name}")
         text = (folder / "SKILL.md").read_text(encoding="utf-8")
-        named = set(re.findall(r"`(reference-[\w.-]+\.md)`", text))
+        named = set(re.findall(
+            r"`((?:reference-[\w.-]+|reference/[\w.-]+|archive/[\w.-]+)\.md)`", text))
         missing = sorted(f for f in named if not (folder / f).is_file())
-        assert not missing, f"{name}/SKILL.md names missing examples: {missing}"
+        assert not missing, f"{name}/SKILL.md names missing files: {missing}"

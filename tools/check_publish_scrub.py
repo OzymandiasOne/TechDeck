@@ -2,7 +2,7 @@
 
 Scans a FILTERED MIRROR for personal data before it is force-pushed to the
 public repo. Run it after git-filter-repo and before any push (the publish
-procedure is techdeck-release skill section 4):
+procedure is the techdeck-publish skill):
 
     python tools\\check_publish_scrub.py %TEMP%\\td-public-mirror
 
