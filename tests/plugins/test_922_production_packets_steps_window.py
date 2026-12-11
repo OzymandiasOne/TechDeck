@@ -6,7 +6,9 @@ first run to the second meant leaving the app to flip it, and remembering to
 flip it back before the next batch.
 
 What is pinned here:
-- the window lists the three steps, and every one of them starts ticked;
+- the window has two parent steps, one per run of a batch (v1.17.0): step 1
+  holds the cutting list and the packet drawings, step 2 the folders and
+  binders - and every tick starts on;
 - the ticks decide what runs, and nothing else does (the old setting is gone);
 - closing the window, or ticking nothing, runs nothing and asks for no batch;
 - a run that skipped the packet drawings never reports "0 tubes without a
@@ -93,24 +95,36 @@ def rig(mod, monkeypatch, tmp_path):
 
 # ── the window itself ───────────────────────────────────────────────────────
 
-def test_the_window_lists_the_three_steps_in_run_order(mod):
-    keys = [g["key"] for g in mod._dialog_groups()]
-    assert keys == [mod.STEP_LIST, mod.STEP_PACKETS, mod.STEP_BINDERS]
+def test_the_window_has_two_parent_steps_in_run_order(mod):
+    """2026-12-11: 'the first two options nested under one option. So we end
+    up with two parent options total, and everything else is nested under
+    those two.'"""
+    groups = mod._dialog_groups()
+    assert [g["key"] for g in groups] == [mod.STEP_ONE, mod.STEP_BINDERS]
+    assert [c["key"] for c in groups[0]["children"]] == [
+        mod.STEP_LIST, mod.STEP_PACKETS]
+    assert [c["label"] for c in groups[0]["children"]] == [
+        "Build the cutting list", "Bind the packet drawings"]
 
 
 def test_every_step_starts_ticked(mod):
     """Asked for twice on 2026-11-23: 'Have all of them on by default', then
     'should be toggled by default right?' about step 2 itself."""
-    ticked = {g["key"]: g["checked"] for g in mod._dialog_groups()}
-    assert ticked == {mod.STEP_LIST: True, mod.STEP_PACKETS: True,
-                      mod.STEP_BINDERS: True}
+    groups = mod._dialog_groups()
+    assert all(g["checked"] for g in groups)
+    assert all(c["checked"] for g in groups for c in g["children"])
+
+
+def test_a_parent_label_fits_the_window(mod):
+    """The window clips a label past ~45 characters."""
+    assert all(len(g["label"]) <= 45 for g in mod._dialog_groups())
 
 
 def test_the_window_says_where_step_two_looks_for_the_1ds(rig, mod):
     """Nothing asks for the folder any more, so the window is where a person
     learns which one it is."""
     go, _calls = rig
-    console, _cancel = go({mod.STEP_LIST})
+    console, _cancel = go({mod.STEP_ONE})
     assert mod.PACKETS_SUBFOLDER in console.kwargs["subtext"]
 
 
@@ -130,9 +144,9 @@ def test_an_untouched_window_runs_both_halves(rig, mod):
 
 def test_run_opens_the_window_with_the_standard_wording(rig, mod):
     go, _calls = rig
-    console, _cancel = go({mod.STEP_LIST})
+    console, _cancel = go({mod.STEP_ONE})
     assert [g["key"] for g in console.groups] == [
-        mod.STEP_LIST, mod.STEP_PACKETS, mod.STEP_BINDERS]
+        mod.STEP_ONE, mod.STEP_BINDERS]
     assert console.kwargs["run_button_text"] == "Run Selected"
     assert console.kwargs["window_title"] == "922 Production Packets"
 
@@ -141,7 +155,7 @@ def test_run_opens_the_window_with_the_standard_wording(rig, mod):
 
 def test_the_first_half_alone_is_the_first_run_of_a_batch(rig, mod):
     go, calls = rig
-    go({mod.STEP_LIST, mod.STEP_PACKETS})
+    go({mod.STEP_ONE})
     assert calls == [("pick",), ("one", True, True, False)]
 
 
@@ -154,13 +168,37 @@ def test_only_step_two_ticked_runs_only_step_two(rig, mod):
 def test_the_cutting_list_can_be_left_alone(rig, mod):
     """The reason to untick it: lengths typed into the workbook by hand."""
     go, calls = rig
-    go({mod.STEP_PACKETS})
+    go({mod.STEP_ONE}, sub={mod.STEP_LIST: False})
     assert calls == [("pick",), ("one", False, True, False)]
+
+
+def test_the_packet_drawings_can_be_left_alone(rig, mod):
+    go, calls = rig
+    go({mod.STEP_ONE}, sub={mod.STEP_PACKETS: False})
+    assert calls == [("pick",), ("one", True, False, False)]
+
+
+def test_a_tick_under_step_one_does_nothing_while_step_one_is_clear(rig, mod):
+    """Its two ticks stay on underneath; clearing the parent still skips
+    the whole step."""
+    go, calls = rig
+    go({mod.STEP_BINDERS})
+    assert calls == [("pick",), ("two",)]
+
+
+def test_step_one_with_nothing_under_it_selected_is_not_run(rig, mod):
+    go, calls = rig
+    nothing = {mod.STEP_LIST: False, mod.STEP_PACKETS: False}
+    _console, cancel = go({mod.STEP_ONE}, sub=nothing)
+    assert calls == [] and cancel.is_set()
+
+    go({mod.STEP_ONE, mod.STEP_BINDERS}, sub=nothing)
+    assert calls == [("pick",), ("two",)]
 
 
 def test_everything_ticked_runs_the_first_half_then_the_second(rig, mod):
     go, calls = rig
-    go({mod.STEP_LIST, mod.STEP_PACKETS, mod.STEP_BINDERS})
+    go({mod.STEP_ONE, mod.STEP_BINDERS})
     assert calls == [("pick",), ("one", True, True, True), ("two",)]
 
 
@@ -168,7 +206,7 @@ def test_the_old_settings_switch_no_longer_decides_anything(rig, mod):
     """A profile that still carries the retired switch as ON must not be
     thrown into step 2: the window is the only thing that picks the steps."""
     go, calls = rig
-    go({mod.STEP_LIST, mod.STEP_PACKETS},
+    go({mod.STEP_ONE},
        settings={"production_run_binders": True})
     assert calls == [("pick",), ("one", True, True, False)]
 
@@ -202,8 +240,6 @@ def test_ticking_nothing_runs_nothing_and_asks_for_no_batch(rig):
 
 def test_step_two_lists_the_folders_then_a_tick_per_binder(mod):
     groups = {g["key"]: g for g in mod._dialog_groups()}
-    assert groups[mod.STEP_LIST]["children"] == []
-    assert groups[mod.STEP_PACKETS]["children"] == []
     children = groups[mod.STEP_BINDERS]["children"]
     assert [c["key"] for c in children] == [
         mod.STEP2_PREP, "binder_1", "binder_2", "binder_3", "binder_SAW"]
@@ -246,7 +282,8 @@ def test_step_two_with_nothing_under_it_selected_is_not_run(rig, mod):
     _console, cancel = go({mod.STEP_BINDERS}, sub=nothing)
     assert calls == [] and cancel.is_set()
 
-    go({mod.STEP_LIST, mod.STEP_BINDERS}, sub=nothing)
+    go({mod.STEP_ONE, mod.STEP_BINDERS},
+       sub={**nothing, mod.STEP_PACKETS: False})
     # the first half runs alone, and ends with its own "what next" note
     assert calls == [("pick",), ("one", True, False, False)]
 

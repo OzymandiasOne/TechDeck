@@ -76,7 +76,7 @@ assert _RS_SPEC is not None and _RS_SPEC.loader is not None
 rs = _ilu.module_from_spec(_RS_SPEC)
 _RS_SPEC.loader.exec_module(rs)
 
-VERSION = "1.16.0"
+VERSION = "1.17.0"
 
 PACKETS_FOLDER = "Production Packets"
 PACKETS_SUBFOLDER = "TechDeck Packets"   # our own folder; nothing to overwrite
@@ -1375,6 +1375,10 @@ def _packet_sort(packet):
     return (head == SAW_PALLET, head, int(tail) if tail.isdigit() else 0)
 
 
+# Two parent steps, one per run of a batch (v1.17.0, asked for 2026-12-11:
+# "the first two options nested under one option ... two parent options
+# total"). Step 1's two halves are ticks under it; step 2's ticks are below.
+STEP_ONE = "step_one"
 STEP_LIST = "cutting_list"
 STEP_PACKETS = "packet_drawings"
 STEP_BINDERS = "run_binders"
@@ -1405,16 +1409,23 @@ def _dialog_groups() -> list:
     The window is deliberately NOT sticky (no remember_as): the two runs of
     a batch want different ticks, so "what I ticked last time" is the wrong
     default for the next run either way.
+
+    Two parents, one per run of a batch (v1.17.0, 2026-12-11): step 1's
+    two halves - the cutting list and the packet drawings - are ticks under
+    it, the way step 2's folders and binders are under step 2.
     """
     return [
-        {"key": STEP_LIST,
-         "label": "Build the cutting list",
+        {"key": STEP_ONE,
+         "label": "Build the production packets (step 1)",
          "checked": True,
-         "children": []},
-        {"key": STEP_PACKETS,
-         "label": "Bind the packet drawings",
-         "checked": True,
-         "children": []},
+         "children": [
+             {"key": STEP_LIST,
+              "label": "Build the cutting list",
+              "checked": True},
+             {"key": STEP_PACKETS,
+              "label": "Bind the packet drawings",
+              "checked": True},
+         ]},
         {"key": STEP_BINDERS,
          # short on purpose: the window clips a label past ~45 characters,
          # and the subtext already says step 2 waits for the 1Ds
@@ -1448,17 +1459,24 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
         header="922 Production Packets - Select Steps",
         subtext=("Steps run top to bottom. Uncheck a step to skip it. Step 2 "
                  "is skipped until your 1Ds are in the TechDeck Packets "
-                 "folder. Click its name to choose what it builds."),
+                 "folder. Click a step's name to choose what it builds."),
         run_button_text="Run Selected",
     )
     if choices is None:
         log("Step selection cancelled - nothing was run.")
         cancel_event.set()  # user cancel: not a successful (ticket-earning) run
         return
-    do_list, do_packets, do_binders = (
-        bool(choices.get(key, {}).get("enabled"))
-        for key in (STEP_LIST, STEP_PACKETS, STEP_BINDERS))
+    # A tick under a step counts only while the step itself is ticked. A
+    # missing child key means "build it", same as step 2's.
+    one = choices.get(STEP_ONE, {})
+    one_opts = dict(one.get("options") or {})
+    do_list, do_packets = (
+        bool(one.get("enabled")) and bool(one_opts.get(key, True))
+        for key in (STEP_LIST, STEP_PACKETS))
     step_one = do_list or do_packets
+    if one.get("enabled") and not step_one:
+        log("Step 1 was selected with nothing under it selected - skipped.")
+    do_binders = bool(choices.get(STEP_BINDERS, {}).get("enabled"))
     binder_opts = dict(choices.get(STEP_BINDERS, {}).get("options") or {})
     if do_binders and binder_opts and not any(binder_opts.values()):
         log("Step 2 was selected with nothing under it selected - skipped.")

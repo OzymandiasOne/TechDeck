@@ -2,7 +2,7 @@
   "id": "922_production_packets",
   "name": "922 Production Packets",
   "description": "Builds the tube cutting list a batch feeds into the 1D cutting optimizer",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "author": "Anthony Sieben",
   "family": "922",
   "icon": "icon.png",
@@ -16,8 +16,8 @@
       "Nothing else. The app only reads; it writes one workbook and one report."
     ],
     "how_it_works": [
-      "A window lists the three steps with a checkbox each: Build the cutting list, Bind the packet drawings, and Build the production run binders. All three start selected. Clear any you want to skip, then click Run Selected. The third is skipped on its own until your 1Ds are in the batch's TechDeck Packets folder.",
-      "Click the third step's name to show what it builds: the marked-up 1Ds and cover sheets together, then a checkbox for each binder - PALLET 1, PALLET 2, PALLET 3 and SAW TUBES. They all start selected. One you clear is left as it is on disk, and the binders use what is already there.",
+      "A window lists two steps, one for each half of the job, with everything selected. Click a step's name to show its options. Step 1 holds Build the cutting list and Bind the packet drawings. Step 2 builds the production run binders, and it's skipped on its own until your 1Ds are in the batch's TechDeck Packets folder. Clear anything you want to skip, then click Run Selected.",
+      "Under step 2: the marked-up 1Ds and cover sheets together, then a checkbox for each binder - PALLET 1, PALLET 2, PALLET 3 and SAW TUBES. One you clear is left as it is on disk, and the binders use what is already there.",
       "You pick the Batch folder.",
       "It reads every tube on the batch off the Pallet Organizer and groups them by source material and pallet - 1, 2, 3, and SAW on its own.",
       "For each tube it finds the saw cut length: a 'SAW CUT' note or a dimension in parentheses is taken as printed, otherwise the assembly dimension plus 0.1 for each end that gets ground.",
