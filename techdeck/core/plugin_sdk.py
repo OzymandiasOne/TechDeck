@@ -1740,6 +1740,25 @@ def tube_class(serial) -> Optional[str]:
     return None
 
 
+def tube_row_wins(current, candidate) -> bool:
+    """Should a PO row with serial `candidate` replace `current` as a DYPN's
+    source material, when the DYPN is keyed alone?
+
+    A part built from several materials spans several PO rows - a tube plus
+    its mount plates - so "the last row read wins" picks whichever row
+    happens to come last. The QF-QU-09 and the Pallet & Rod Organizer order
+    those rows differently: reading the organizer last-row-wins dropped 15 of
+    Batch 489's 59 tubes, each re-labelled a 262028653-* mount plate
+    (2026-08-27). So a tube row always wins, and otherwise the first
+    non-empty serial sticks.
+    """
+    if tube_class(candidate):
+        return not tube_class(current)
+    if tube_class(current):
+        return False
+    return current is None and candidate is not None
+
+
 def read_qf_qu_09(po_path: Path):
     """Read a 922 'PO H{n} QF-QU-09 REV C' workbook's PO sheet.
 
@@ -1771,7 +1790,10 @@ def read_qf_qu_09(po_path: Path):
                 if serial:
                     bucket.add(serial)
             if order and dypn:
-                dypn_to_order_serial[dypn] = (order, serial)
+                # not last-row-wins: a multi-material part's tube row wins
+                prev = dypn_to_order_serial.get(dypn)
+                if prev is None or tube_row_wins(prev[1], serial):
+                    dypn_to_order_serial[dypn] = (order, serial)
         return order_to_serials, dypn_to_order_serial
     finally:
         wb.close()
