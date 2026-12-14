@@ -163,3 +163,57 @@ def test_an_option_changed_while_on_is_what_comes_back(qapp):
     assert _shown(dlg) == {"a": True, "b": True}
 
     dlg.deleteLater()
+
+
+# ── either/or stages ("exclusive") ──────────────────────────────────────────
+# 922 Production Packets v1.21.0: step 1 and step 2 are two runs of a batch on
+# different days (Carrie, 2026-12-08: "STEP 1 AND STEP 2 WONT BE RUN AT THE
+# SAME TIME CAN U MMAKE IT SO THEY CANT BE SELECTED AT THE SAME TIME").
+
+def _either_or(qapp, one=True, two=False):
+    groups = [
+        {"key": "one", "label": "Step 1", "checked": one, "exclusive": "run",
+         "children": [{"key": "list", "label": "Cutting list", "checked": True}]},
+        {"key": "two", "label": "Step 2", "checked": two, "exclusive": "run",
+         "children": [{"key": "p1", "label": "PALLET 1 binder", "checked": True}]},
+        {"key": "extra", "label": "Not in the set", "checked": True,
+         "children": []},
+    ]
+    dlg = GroupedToggleDialog(groups)
+    dlg.show()
+    qapp.processEvents()
+    return dlg
+
+
+def test_ticking_one_either_or_stage_unticks_the_other(qapp):
+    dlg = _either_or(qapp)
+    dlg._parents["two"].setCheckState(0, Qt.CheckState.Checked)
+    qapp.processEvents()
+    result = dlg.result_map()
+    assert result["one"]["enabled"] is False
+    assert result["two"]["enabled"] is True
+    assert result["extra"]["enabled"] is True, "a stage outside the set is untouched"
+    assert not (dlg._children["one"]["list"].flags() & Qt.ItemFlag.ItemIsEnabled)
+    assert result["one"]["options"]["list"] is True, "its options are kept"
+
+    dlg._parents["one"].setCheckState(0, Qt.CheckState.Checked)
+    qapp.processEvents()
+    result = dlg.result_map()
+    assert result["one"]["enabled"] is True and result["two"]["enabled"] is False
+    dlg.deleteLater()
+
+
+def test_unticking_an_either_or_stage_does_not_tick_the_other(qapp):
+    dlg = _either_or(qapp)
+    dlg._parents["one"].setCheckState(0, Qt.CheckState.Unchecked)
+    qapp.processEvents()
+    result = dlg.result_map()
+    assert result["one"]["enabled"] is False and result["two"]["enabled"] is False
+    dlg.deleteLater()
+
+
+def test_two_either_or_stages_declared_ticked_open_with_the_first_only(qapp):
+    dlg = _either_or(qapp, one=True, two=True)
+    result = dlg.result_map()
+    assert result["one"]["enabled"] is True and result["two"]["enabled"] is False
+    dlg.deleteLater()

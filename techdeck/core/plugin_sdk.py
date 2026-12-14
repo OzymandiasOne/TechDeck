@@ -1095,6 +1095,36 @@ def apply_toggle_memory(groups: list, remembered: dict) -> list:
     return out
 
 
+def exclusive_toggle_groups(groups: list) -> list:
+    """``groups`` with at most ONE checked group per either/or set. Pure -
+    returns a new list, mutating nothing.
+
+    A group spec may carry ``"exclusive": "<set name>"``. Groups sharing that
+    name are either/or: in the window, ticking one unticks the others
+    (GroupedToggleDialog), and here the FIRST checked one in spec order keeps
+    its tick while the rest lose theirs - so the window's opening state, a
+    remembered state and a headless run all agree. Groups without the key are
+    untouched.
+
+    First used by 922 Production Packets (v1.21.0): its step 1 and step 2 are
+    two runs of a batch on different days, never one run (Carrie, 2026-12-08:
+    "STEP 1 AND STEP 2 WONT BE RUN AT THE SAME TIME CAN U MMAKE IT SO THEY
+    CANT BE SELECTED AT THE SAME TIME").
+    """
+    taken: set = set()
+    out = []
+    for g in groups:
+        g = dict(g)
+        tag = g.get("exclusive")
+        if tag and g.get("checked", True):
+            if tag in taken:
+                g["checked"] = False
+            else:
+                taken.add(tag)
+        out.append(g)
+    return out
+
+
 def request_grouped_toggles(params: dict, groups: list, remember_as: str = "",
                             **kwargs) -> Optional[dict]:
     """Show the two-level master toggle dialog (stages as checkable parents,
@@ -1123,6 +1153,7 @@ def request_grouped_toggles(params: dict, groups: list, remember_as: str = "",
         remembered = load_toggle_memory(remember_as)
         if remembered:
             groups = apply_toggle_memory(groups, remembered)
+    groups = exclusive_toggle_groups(groups)
 
     console = params.get("console")
     if console is not None and hasattr(console, "request_grouped_toggles"):
