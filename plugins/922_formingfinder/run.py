@@ -6,8 +6,8 @@ three methods:
   1. Filename scan for "PLT F" / "BAR F" (DriveWorks appends " F" to a formed
      plate's filename, and - since flat bars are formed in-house - to a flat
      bar's when its Material State is "Formed")
-  2. PO workbook NOTES column saying "bend" (a note with a "?" - "BEND?" -
-     is a question and is not taken)
+  2. PO NOTES column saying "bend" (a note with a "?" - "BEND?" - is a
+     question and is not taken)
   3. PDF content / spatial analysis for unlabeled formed parts
 
 Copies all discovered PDFs into Batch {n} - Documentation/Forming {n}/, merges
@@ -21,6 +21,10 @@ batch routinely carry the SAME formed part, and each order needs its own binder
 copy and its own Bent Plates row (Batch 490: BL427447 and BM352088 both build
 R7211262-H2-3; DYPN-only keying dropped the second one, and only 922 Kitting -
 which walks per order - noticed).
+
+The PO rows come off the Pallet & Rod Organizer's 'PO Info Drop' first and the
+QF-QU-09 REV C only as the fallback (v1.8.0): when the PO and the drawings
+disagree, the team corrects the organizer.
 """
 from __future__ import annotations
 
@@ -211,30 +215,41 @@ def _material_kind(desc: str) -> str:
     return "unknown"
 
 
+# The batch's PO rows live in two workbooks with the same columns (ORDER / PPN /
+# DYPN / NOTES / SOURCE MATERIAL) under different sheet names: the Pallet & Rod
+# Organizer's 'PO Info Drop', read FIRST (v1.8.0), and the QF-QU-09 REV C's
+# 'PO', the fallback. Their material-description sheets differ the same way,
+# and the organizer keys its descriptions by 'Material ID'.
+_PO_SHEETS = ("po info drop", "po")
+_MAT_SHEETS = ("source material info", "source material")
+_MAT_SERIAL_HEADERS = ("SOURCE MATERIAL", "MATERIAL ID", "MATERIAL")
+
+
 def _load_material_descs(wb, log) -> dict[str, str]:
-    """{serial_casefold: 'scribe desc / part desc'} from the SOURCE MATERIAL
-    sheet. Empty (with a log line) when the sheet or headers are missing."""
+    """{serial_casefold: 'scribe desc / part desc'} from the material sheet
+    ('Source Material Info' on the organizer, 'SOURCE MATERIAL' on the
+    QF-QU-09). Empty (with a log line) when the sheet or headers are missing."""
     smap = {s.strip().casefold(): s for s in wb.sheetnames}
-    name = smap.get('source material')
+    name = next((smap[n] for n in _MAT_SHEETS if n in smap), None)
     if not name:
-        log("PO workbook: no SOURCE MATERIAL sheet - source-material "
+        log("PO workbook: no source material sheet - source-material "
             "descriptions unavailable for plate/rod disambiguation.")
         return {}
     ws = wb[name]
-    hdr, cols = None, {}
+    hdr, cols, ser_col = None, {}, None
     for r in range(1, min(ws.max_row, 10) + 1):
         row_map = {}
         for c in range(1, ws.max_column + 1):
             v = ws.cell(row=r, column=c).value
             if isinstance(v, str) and v.strip():
-                row_map[v.strip().upper()] = c
-        if 'SOURCE MATERIAL' in row_map:
-            hdr, cols = r, row_map
+                row_map.setdefault(v.strip().upper(), c)
+        ser_h = next((h for h in _MAT_SERIAL_HEADERS if h in row_map), None)
+        if ser_h:
+            hdr, cols, ser_col = r, row_map, row_map[ser_h]
             break
     if hdr is None:
-        log("PO workbook: SOURCE MATERIAL sheet has no header row.")
+        log(f"PO workbook: '{name}' sheet has no header row.")
         return {}
-    ser_col = cols['SOURCE MATERIAL']
     desc_cols = [cols[k] for k in ('SCRIBE DESCRIPTION', 'PART DESCRIPTION')
                  if k in cols]
     out: dict[str, str] = {}
@@ -250,13 +265,8 @@ def _load_material_descs(wb, log) -> dict[str, str]:
 
 
 def _read_po_sheet(po_path: Path, log) -> tuple[list[dict], dict]:
-    """(rows, serial -> description) off a QF-QU-09-shaped 'PO' sheet.
-
-    Shared by the BATCH master PO and an ORDER's own PO workbook, which carry the
-    same sheet in the same shape - and which can DISAGREE: Batch 499's master PO
-    numbered order FL332457's tubes -3/-4 while the order's own PO, the organizer,
-    the CAD folders and the .lst files all said -4/-5. Reading both through one
-    function is what lets the caller prefer the order's copy.
+    """(rows, serial -> description) off a batch PO workbook: the Pallet & Rod
+    Organizer's 'PO Info Drop' or the QF-QU-09 REV C's 'PO' (same columns).
 
     Returns ([], {}) with a log line when the sheet or its header row is missing -
     never raises, because a readable-but-odd PO must not sink the run.
@@ -266,10 +276,12 @@ def _read_po_sheet(po_path: Path, log) -> tuple[list[dict], dict]:
     # OSError [Errno 22] even though the file exists (bit NRAPINI-LT, Batch 481).
     wb = sdk.load_workbook_resilient(po_path, log=log, data_only=True)
     try:
-        if 'PO' not in wb.sheetnames:
-            log(f"  {po_path.name}: no 'PO' sheet.")
+        smap = {s.strip().casefold(): s for s in wb.sheetnames}
+        sheet = next((smap[n] for n in _PO_SHEETS if n in smap), None)
+        if sheet is None:
+            log(f"  {po_path.name}: no 'PO Info Drop' or 'PO' sheet.")
             return [], {}
-        ws = wb['PO']
+        ws = wb[sheet]
 
         # Locate the header row by scanning for cells named ORDER + DYPN.
         header_row, headers = None, {}
@@ -311,6 +323,47 @@ def _read_po_sheet(po_path: Path, log) -> tuple[list[dict], dict]:
         wb.close()
 
 
+def _po_workbooks(doc_folder: Path, batch_no: str) -> list[tuple]:
+    """[(path, is_organizer)] for the batch's PO workbooks in the order they
+    are trusted: the Pallet & Rod Organizer, then the QF-QU-09 REV C."""
+    return [(p, is_org) for p, is_org in (
+        (_find_organizer_workbook(doc_folder, batch_no), True),
+        (_find_po_workbook(doc_folder, batch_no), False)) if p]
+
+
+def _read_batch_po(doc_folder: Path, batch_no: str, log,
+                   skip: Optional[Path] = None) -> tuple:
+    """(path, rows, descs) off the batch's PO - the Pallet & Rod Organizer
+    first, the QF-QU-09 REV C only when the organizer is missing or gives no
+    rows. (None, [], {}) when neither does. `skip` leaves one workbook out:
+    the run reads the OTHER one through it when a part needs the fallback.
+
+    The organizer is the living document: when the PO and the drawings
+    disagree, the team corrects the organizer (Anthony, 2026-12-14). The
+    QF-QU-09 is a quote-time snapshot. Batch 499 was the case - its QF-QU-09
+    had gone stale while the organizer had been corrected - and so is Batch
+    524, whose QF-QU-09 still files order BK623307 as R6511264-H15 while the
+    drawings and the organizer say H1.
+    """
+    for path, is_organizer in _po_workbooks(doc_folder, batch_no):
+        if path == skip:
+            continue
+        log(f"{'PO' if skip is None else 'Fallback PO'} workbook: {path.name}")
+        try:
+            rows, descs = _read_po_sheet(path, log)
+        except Exception as e:                  # locked, corrupt, unreadable
+            log(f"  WARNING: could not read {path.name} - {e}")
+            continue
+        if not rows:
+            log(f"  WARNING: no PO rows in {path.name} - trying the next one")
+            continue
+        if skip is None and not is_organizer:
+            log("  NOTE: this is not the Pallet & Rod Organizer, so a "
+                "correction made only on the organizer is not in it.")
+        return path, rows, descs
+    return None, [], {}
+
+
 def _serial(value) -> str:
     """A SOURCE MATERIAL cell as the text the serial sets are keyed by. openpyxl
     hands back a numeric serial as int or float, and '218002191.0' matches
@@ -340,87 +393,63 @@ def _row_kind(row: dict, descs: dict) -> str:
     return _material_kind(descs.get(serial.casefold(), ""))
 
 
-def _order_dir(batch_path: Path, order: str) -> Optional[Path]:
-    """The batch's top-level folder for `order`, or None. Folders are named
-    '{ORDER}-{PPN}' (FK411600-H6512163-H17), so the order number is the part
-    before the first hyphen - the same convention _order_for_pdf reads."""
-    want = str(order).strip().casefold()
-    if not want:
-        return None
-    for d in sorted(p for p in batch_path.iterdir() if sdk.is_dir(p)):
-        if d.name.split('-', 1)[0].strip().casefold() == want:
-            return d
-    return None
+_NEVER_FORMED = ("tube", "rod")
 
 
-def _find_order_po(order_dir: Path) -> Optional[Path]:
-    """The order folder's own PO workbook, or None. Named after the part number
-    ('H6512163-H17.xlsx'), so take the one .xlsx at the top of the folder."""
-    matches = [p for p in order_dir.glob("*.xlsx") if not p.name.startswith("~")]
-    return sorted(matches)[0] if matches else None
-
-
-def _resolve_by_ppn(dypn: str, order: str, batch_path: Path, master_rows: list,
-                    descs: dict, order_cache: dict, log) -> tuple:
+def _resolve_by_ppn(dypn: str, sources: list) -> tuple:
     """(row, note) for a formed part whose exact (order, DYPN) is not on the PO.
+
+    `sources` is [(workbook name, rows, descs)] in the order they are trusted -
+    the organizer, then the QF-QU-09. The first one with ANY row for the part's
+    PPN answers; the next is read only when it has none.
 
     The drawing's item number and the PO's can disagree - Batch 499's CAD named
     the formed bar 'H6512163-H17-2 BAR.pdf' while every PO called the same piece
-    '-1', because the master PO's tube items sat one number behind the CAD. The
-    PPN is the part of the name both sides always agree on (DYPN minus its last
-    segment, true on 173 of 173 rows of Batch 499's PO), so fall back to it:
-
-      * the BATCH master PO first. It is the authority - it is the file the user
-        maintains and the one every other app reads.
-      * then the order folder's own workbook, only when the master has no row for
-        that PPN at all. Those copies are NOT per-order POs: each one holds the
-        whole batch PO as it stood when the order folder was built, so an older
-        one carries rows the master has since had corrected out of it (Batch
-        499's `H7931062-H13.xlsx` still lists an `H7931062-H3-3` that was deleted
-        from the master on purpose). Useful as a last resort, never an override.
+    '-1', because the PO's tube items sat one number behind the CAD. The PPN is
+    the part of the name both sides always agree on (DYPN minus its last
+    segment, true on 173 of 173 rows of Batch 499's PO), so fall back to it.
 
     Then drop every row that cannot BE a formed part - a tube or a rod - and
-    accept the answer only if exactly ONE row is left. That filter is what makes
-    the staleness harmless here: Batch 499's H6512163-H17 leaves just '-1'
-    (262028652-A231) in BOTH copies once the two 218002191 tube rows go, because
-    the numbering only ever shifts on the rows being discarded. Two rows left is
-    a coin flip, and a coin flip here puts FORMED on the wrong kit row, so that
-    returns no row and the caller raises it for the user instead.
+    accept the answer only if exactly ONE row is left: Batch 499's H6512163-H17
+    leaves just '-1' (262028652-A231) once the two 218002191 tube rows go. Two
+    rows left is a coin flip, and a coin flip here puts FORMED on the wrong kit
+    row, so that returns no row and the caller raises it for the user instead.
+
+    The order folder's own .xlsx is never read (it was the last resort through
+    v1.7.0): each one is the WHOLE batch PO as it stood the day the folder was
+    built, so it only ever goes stale, and on batches 520-530 it answered
+    nothing the two batch workbooks did not.
     """
     ppn = sdk.split_dypn(dypn)[0]
     if not ppn:
         return None, ""
+    for where, src_rows, descs in sources:
+        rows = [r for r in src_rows if sdk.split_dypn(r['DYPN'])[0] == ppn]
+        if not rows:
+            continue
+        formable = [r for r in rows if _row_kind(r, descs) not in _NEVER_FORMED]
+        if len(formable) != 1:
+            return None, ""
+        chosen = dict(formable[0])
+        dropped = ", ".join(f"{r['DYPN']} ({_serial(r['SOURCE MATERIAL'])})"
+                            for r in rows if r is not formable[0])
+        return chosen, (
+            f"{dypn} is not on the PO under that number; {where} lists this "
+            f"piece as {chosen['DYPN']}, the only one of PPN {ppn}'s rows that "
+            f"is not a tube or a rod"
+            + (f" (ignored {dropped})" if dropped else "")
+            + f" - using SOURCE MATERIAL {_serial(chosen['SOURCE MATERIAL'])}")
+    return None, ""
 
-    rows = [r for r in master_rows if sdk.split_dypn(r['DYPN'])[0] == ppn]
-    where = "the batch PO"
-    if not rows and order:
-        if order not in order_cache:
-            od = _order_dir(batch_path, order)
-            po = _find_order_po(od) if od else None
-            order_cache[order] = _read_po_sheet(po, log) if po else ([], {})
-            if po:
-                log(f"  the batch PO has no {ppn} rows; read {po.name} from "
-                    f"order {order}'s folder")
-        own_rows, own_descs = order_cache[order]
-        rows = [r for r in own_rows if sdk.split_dypn(r['DYPN'])[0] == ppn]
-        if rows:
-            where = f"the PO copy in order {order}'s folder"
-            descs = {**descs, **own_descs}
-    if not rows:
-        return None, ""
 
-    formable = [r for r in rows if _row_kind(r, descs) not in ("tube", "rod")]
-    if len(formable) != 1:
-        return None, ""
-    chosen = dict(formable[0])
-    dropped = ", ".join(f"{r['DYPN']} ({_serial(r['SOURCE MATERIAL'])})"
-                        for r in rows if r is not formable[0])
-    return chosen, (
-        f"{dypn} is not on the PO under that number; {where} lists this piece as "
-        f"{chosen['DYPN']}, the only one of PPN {ppn}'s rows that is not a tube "
-        f"or a rod"
-        + (f" (ignored {dropped})" if dropped else "")
-        + f" - using SOURCE MATERIAL {_serial(chosen['SOURCE MATERIAL'])}")
+def _part_meta(lookup: dict, order: str, dypn: str) -> dict:
+    """The PO row for one formed part: by (ORDER, DYPN), else - for a PDF
+    outside any known order folder - by DYPN alone."""
+    meta = lookup.get((order.casefold(), dypn.casefold()))
+    if meta is None:
+        meta = next((m for (_o, d), m in lookup.items()
+                     if d == dypn.casefold()), {})
+    return meta
 
 
 def _load_po_lookup(po_path: Path, log, po_rows=None, descs=None) -> dict:
@@ -516,6 +545,87 @@ def _load_po_lookup(po_path: Path, log, po_rows=None, descs=None) -> dict:
         lookup[alias_key] = aliased
 
     return lookup
+
+
+class _PoSources:
+    """The batch's PO workbooks as the Bent Plates rows need them: the one the
+    run read first, and the OTHER one - the fallback, read once and only when a
+    part needs it."""
+
+    def __init__(self, doc_folder, batch_no, path, rows, descs, lookup, log):
+        self.doc_folder, self.batch_no, self.log = doc_folder, batch_no, log
+        self.first = (path, rows, descs, lookup)
+        self._backup = None
+
+    def backup(self) -> tuple:
+        if self._backup is None:
+            path, rows, descs = _read_batch_po(
+                self.doc_folder, self.batch_no, self.log, skip=self.first[0])
+            self._backup = (path, rows, descs,
+                            _load_po_lookup(path, self.log, rows, descs)
+                            if rows else {})
+        return self._backup
+
+
+def _resolve_part(dypn: str, order: str, pos: _PoSources, log) -> tuple:
+    """(PO row, rod line or None) for one formed part's Bent Plates row.
+
+    In order: the first workbook's row for (ORDER, DYPN); the other workbook's;
+    then the PPN in each (_resolve_by_ppn). The rod line is set when the first
+    workbook's only line for the part is a rod or a tube: a formed part is
+    never cut from either, so that workbook is missing the part's plate line -
+    Batches 522 and 523, where the organizer lists R7423162-H25-2 and
+    R6591661-H3-2 only as the 262028653-90 rod while the drawing (and the
+    QF-QU-09) say the 262028653-89 plate. Recording the rod would make 922
+    Kitting stamp FORMED on it.
+    """
+    path, rows, descs, lookup = pos.first
+    if not lookup:
+        return {}, None
+    meta = _part_meta(lookup, order, dypn)
+    # Surface the plate-vs-rod choice only for parts actually discovered as
+    # formed - it decides which kit row 922 Kitting stamps FORMED.
+    for key in ('_PICK_NOTE', '_PICK_WARN', '_ALIAS_NOTE'):
+        if meta.get(key):
+            log(f"  {meta[key]}")
+
+    rod_line = None
+    kind = _row_kind(meta, descs) if meta else "unknown"
+    if kind in _NEVER_FORMED:
+        serial = _serial(meta.get('SOURCE MATERIAL'))
+        log(f"  WARNING: {path.name} lists {dypn} (order {order or '?'}) only "
+            f"as {serial}, a {kind} - a formed part is never a {kind}, so its "
+            f"plate or flat bar line is missing there")
+        rod_line = f"{dypn} (order {order or '?'}): only {serial}, a {kind}"
+        meta = {**meta, 'SOURCE MATERIAL': None}
+
+    def _merge(found: dict) -> dict:
+        merged = {**found, **{k: v for k, v in meta.items() if v not in (None, '')}}
+        merged['SOURCE MATERIAL'] = found.get('SOURCE MATERIAL')
+        return merged
+
+    if meta.get('SOURCE MATERIAL'):
+        return meta, rod_line
+
+    b_path, b_rows, b_descs, b_lookup = pos.backup()
+    b_meta = _part_meta(b_lookup, order, dypn) if b_lookup else {}
+    if (b_meta.get('SOURCE MATERIAL')
+            and _row_kind(b_meta, b_descs) not in _NEVER_FORMED):
+        log(f"  {dypn}: using SOURCE MATERIAL "
+            f"{_serial(b_meta['SOURCE MATERIAL'])} from {b_path.name}")
+        return _merge(b_meta), rod_line
+
+    # Still no source material: the drawing's item number and the PO's can
+    # disagree, so try the PPN - the first workbook, then the other. This is
+    # the Batch 499 case.
+    sources = [(path.name, rows, descs)]
+    if b_path:
+        sources.append((b_path.name, b_rows, b_descs))
+    found, note = _resolve_by_ppn(dypn, sources)
+    if found:
+        log(f"  {note}")
+        return _merge(found), rod_line
+    return meta, rod_line
 
 
 # Method 1 ---------------------------------------------------------------------
@@ -1098,26 +1208,22 @@ def run(params: dict, progress_callback, cancel_event: threading.Event) -> None:
             return
         log("Overwriting existing forming.")
 
-    # PO workbook lookup (drives Method 2 and Bent Plates metadata)
-    po_path = _find_po_workbook(doc_folder, batch_no)
-    master_rows: list[dict] = []
-    master_descs: dict = {}
+    # PO lookup (drives Method 2 and Bent Plates metadata): the Pallet & Rod
+    # Organizer first, the QF-QU-09 REV C as the fallback (v1.8.0)
+    po_path, master_rows, master_descs = _read_batch_po(doc_folder, batch_no, log)
     if po_path:
-        log(f"PO workbook: {po_path.name}")
-        master_rows, master_descs = _read_po_sheet(po_path, log)
         po_lookup = _load_po_lookup(po_path, log, master_rows, master_descs)
         log(f"  PO (order, DYPN) pairs indexed: {len(po_lookup)}")
     else:
-        log("WARNING: PO workbook (QF-QU-09) not found. Skipping Method 2 and PO metadata lookup.")
+        log("WARNING: no PO rows found - neither the Pallet & Rod Organizer "
+            "nor the QF-QU-09 REV C gave any. Skipping Method 2 and PO "
+            "metadata lookup.")
         po_lookup = {}
 
     # Orders the PO knows about - used to read the ORDER off a discovered PDF's
     # folder, and as a DYPN-only metadata fallback when a PDF sits outside any
     # order folder.
     known_orders = {k[0] for k in po_lookup if k[0]}
-    po_by_dypn: dict[str, dict] = {}
-    for (_order, dypn_key), meta in po_lookup.items():
-        po_by_dypn.setdefault(dypn_key, meta)
     progress_callback(10)
     if cancel_event.is_set():
         log("Cancelled.")
@@ -1216,36 +1322,15 @@ def run(params: dict, progress_callback, cancel_event: threading.Event) -> None:
 
     # Build Bent Plates row data (sorted by SOURCE MATERIAL)
     rows_data: list[dict] = []
-    order_po_cache: dict = {}
     no_source: list[str] = []     # rows 922 Kitting cannot act on (action item)
+    rod_lines: list[str] = []     # PO lines that name a rod/tube for a formed part
+    pos = _PoSources(doc_folder, batch_no, po_path, master_rows, master_descs,
+                     po_lookup, log)
     for f in sorted_for_copy:
         order = f.get('order') or ''
-        meta = po_lookup.get((order.casefold(), f['dypn'].casefold()))
-        if meta is None:
-            # PDF outside any known order folder - fall back to DYPN-only
-            # metadata so the row still carries PPN / SOURCE MATERIAL.
-            meta = po_by_dypn.get(f['dypn'].casefold(), {})
-        # Surface the plate-vs-rod choice only for parts actually discovered
-        # as formed - it decides which kit row 922 Kitting stamps FORMED.
-        if meta.get('_PICK_NOTE'):
-            log(f"  {meta['_PICK_NOTE']}")
-        if meta.get('_PICK_WARN'):
-            log(f"  {meta['_PICK_WARN']}")
-        if meta.get('_ALIAS_NOTE'):
-            log(f"  {meta['_ALIAS_NOTE']}")
-
-        # Still no source material: the drawing's item number and the PO's can
-        # disagree, so try the PPN - the order's own PO first (see
-        # _resolve_by_ppn). This is the Batch 499 case.
-        if po_lookup and not meta.get('SOURCE MATERIAL'):
-            found, note = _resolve_by_ppn(f['dypn'], order, batch_path,
-                                          master_rows, master_descs,
-                                          order_po_cache, log)
-            if found:
-                log(f"  {note}")
-                meta = {**found, **{k: v for k, v in meta.items()
-                                    if v not in (None, '')}}
-                meta['SOURCE MATERIAL'] = found.get('SOURCE MATERIAL')
+        meta, rod_line = _resolve_part(f['dypn'], order, pos, log)
+        if rod_line:
+            rod_lines.append(rod_line)
 
         # PPN is never blank when the DYPN is filled: it is the DYPN minus its
         # last segment, which both the drawing and the PO always agree on (true
@@ -1277,6 +1362,16 @@ def run(params: dict, progress_callback, cancel_event: threading.Event) -> None:
             return (1, '', dypn, order)
         return (0, str(sm), dypn, order)
     rows_data.sort(key=_sort_key)
+
+    # The kit pages are built from the organizer's PO lines, so a formed part
+    # listed there only as a rod gets a kit page with no plate on it.
+    if rod_lines:
+        sdk.flag_action(
+            params,
+            f"{len(rod_lines)} formed part(s) are listed on {po_path.name} only "
+            f"as a rod or tube - add each part's plate or flat bar line there "
+            f"before running 922 Kitting, so its kit page lists the plate.",
+            "\n".join(rod_lines))
 
     # ONE item for every row Kitting cannot act on, not one per part.
     if no_source:

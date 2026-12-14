@@ -546,20 +546,8 @@ def _as_po_rows(rows):
             for o, p, d, sm, n in rows]
 
 
-def _batch_tree(tmp_path, order_rows):
-    """A batch folder with one order folder carrying its own PO workbook."""
-    order_dir = tmp_path / "FK411600-H6512163-H17"
-    order_dir.mkdir(parents=True)
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "PO"
-    for _ in range(4):
-        ws.append([])
-    ws.append(["ORDER", "PPN", "DYPN", "SOURCE MATERIAL", "NOTES"])
-    for row in order_rows:
-        ws.append(row)
-    wb.save(order_dir / "H6512163-H17.xlsx")
-    return tmp_path
+ORG = "PO H499 Pallet & Rod Organizer.xlsx"
+QFQU = "PO H499 QF-QU-09 REV C.xlsx"
 
 
 def test_ppn_is_the_dypn_minus_its_last_segment(ff):
@@ -571,32 +559,34 @@ def test_ppn_is_the_dypn_minus_its_last_segment(ff):
     assert ff.sdk.split_dypn("H7658162-H3DR-2")[0] == "H7658162-H3DR"
 
 
-def test_the_master_po_resolves_the_source_material(ff, tmp_path):
-    """The master PO is the authority - it is what the user maintains and what
-    every other app reads."""
-    batch = _batch_tree(tmp_path, _B499_ORDER_PO)
-    row, note = ff._resolve_by_ppn("H6512163-H17-2", "FK411600", batch,
-                                   _as_po_rows(_B499_MASTER_PO), {}, {},
-                                   lambda *a: None)
+def test_the_first_workbook_resolves_the_source_material(ff):
+    """The workbook read first (the organizer) answers, and the note names it."""
+    row, note = ff._resolve_by_ppn(
+        "H6512163-H17-2", [(ORG, _as_po_rows(_B499_MASTER_PO), {})])
     assert row is not None, "the bar's source material is findable"
     assert ff._serial(row["SOURCE MATERIAL"]) == "262028652-A231"
     assert "H6512163-H17-1" in note and "not a tube" in note
-    assert "the batch PO" in note
+    assert ORG in note
 
 
-def test_a_stale_order_folder_copy_gives_the_same_answer(ff, tmp_path):
-    """The order folder's workbook holds the WHOLE batch PO as it stood when the
-    folder was built, so an older one carries rows the master has had corrected
-    out. The non-tube filter makes that harmless: the numbering only ever shifts
-    on the rows being discarded, so both copies leave the same one row."""
-    batch = _batch_tree(tmp_path, _B499_ORDER_PO)        # the stale -3A/-3B copy
-    row, note = ff._resolve_by_ppn("H6512163-H17-2", "FK411600", batch,
-                                   [], {}, {}, lambda *a: None)
+def test_the_fallback_answers_only_when_the_first_has_no_rows(ff):
+    """The QF-QU-09 is read only when the organizer has no row for that PPN at
+    all - it never overrides the organizer."""
+    wrong = _as_po_rows([
+        ["FK411600", "H6512163-H17", "H6512163-H17-9", "WRONG-9", ""]])
+    row, note = ff._resolve_by_ppn(
+        "H6512163-H17-2",
+        [(ORG, _as_po_rows(_B499_MASTER_PO), {}), (QFQU, wrong, {})])
     assert ff._serial(row["SOURCE MATERIAL"]) == "262028652-A231"
-    assert "order FK411600's folder" in note
+    assert ORG in note, "the organizer won, not the fallback"
+
+    row, note = ff._resolve_by_ppn(
+        "H6512163-H17-2", [(ORG, [], {}), (QFQU, _as_po_rows(_B499_ORDER_PO), {})])
+    assert ff._serial(row["SOURCE MATERIAL"]) == "262028652-A231"
+    assert QFQU in note
 
 
-def test_a_tube_serial_can_never_be_the_formed_part(ff, tmp_path):
+def test_a_tube_serial_can_never_be_the_formed_part(ff):
     """218002191 is an OVERSIZED TUBE serial. The 499 PO carries no SOURCE
     MATERIAL sheet at all, so there are no descriptions to judge by - the serial
     sets are the only signal, and they are enough."""
@@ -606,36 +596,39 @@ def test_a_tube_serial_can_never_be_the_formed_part(ff, tmp_path):
     assert ff._row_kind({"SOURCE MATERIAL": "262028652-A231"}, {}) != "tube"
 
 
-def test_the_order_folder_is_only_read_when_the_master_has_no_rows(ff, tmp_path):
-    """A stale copy must never override the master - it is a last resort."""
-    batch = _batch_tree(tmp_path, [
-        ["FK411600", "H6512163-H17", "H6512163-H17-9", "WRONG-9", ""],
-    ])
-    row, note = ff._resolve_by_ppn("H6512163-H17-2", "FK411600", batch,
-                                   _as_po_rows(_B499_MASTER_PO), {}, {},
-                                   lambda *a: None)
-    assert ff._serial(row["SOURCE MATERIAL"]) == "262028652-A231"
-    assert "the batch PO" in note, "the master won, not the folder copy"
+def test_the_order_folder_copy_is_never_read(ff, tmp_path):
+    """Through v1.7.0 the order folder's own .xlsx was the last resort. It is a
+    copy of the whole batch PO from the day the folder was built, so it only
+    goes stale; on batches 520-530 it answered nothing the two batch workbooks
+    did not. A PPN neither workbook knows now resolves to nothing."""
+    order_dir = tmp_path / "FK411600-H6512163-H17"
+    order_dir.mkdir()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "PO"
+    ws.append(["ORDER", "PPN", "DYPN", "SOURCE MATERIAL", "NOTES"])
+    for row in _B499_ORDER_PO:
+        ws.append(row)
+    wb.save(order_dir / "H6512163-H17.xlsx")
+    row, note = ff._resolve_by_ppn("H6512163-H17-2", [(ORG, [], {}), (QFQU, [], {})])
+    assert row is None and note == ""
+    assert not hasattr(ff, "_find_order_po") and not hasattr(ff, "_order_dir")
 
 
-def test_two_formable_rows_is_a_coin_flip_so_it_refuses(ff, tmp_path):
+def test_two_formable_rows_is_a_coin_flip_so_it_refuses(ff):
     """A coin flip here puts FORMED on the wrong kit row, so no answer beats a
     guess - the caller tells the user instead."""
-    ambiguous = [
+    ambiguous = _as_po_rows([
         ["FK411600", "H6512163-H17", "H6512163-H17-1", "262028652-A231", ""],
         ["FK411600", "H6512163-H17", "H6512163-H17-4", "262028653-50", ""],
-    ]
-    batch = _batch_tree(tmp_path, ambiguous)
-    row, note = ff._resolve_by_ppn("H6512163-H17-2", "FK411600", batch,
-                                   [], {}, {}, lambda *a: None)
+    ])
+    row, note = ff._resolve_by_ppn("H6512163-H17-2", [(ORG, ambiguous, {})])
     assert row is None and note == ""
 
 
-def test_a_part_with_no_rows_for_its_ppn_resolves_to_nothing(ff, tmp_path):
-    batch = _batch_tree(tmp_path, _B499_ORDER_PO)
-    row, _note = ff._resolve_by_ppn("R9999999-H1-2", "FK411600", batch,
-                                    _as_po_rows(_B499_MASTER_PO), {}, {},
-                                   lambda *a: None)
+def test_a_part_with_no_rows_for_its_ppn_resolves_to_nothing(ff):
+    row, _note = ff._resolve_by_ppn(
+        "R9999999-H1-2", [(ORG, _as_po_rows(_B499_MASTER_PO), {})])
     assert row is None
 
 
