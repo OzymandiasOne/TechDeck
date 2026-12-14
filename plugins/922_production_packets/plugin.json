@@ -2,7 +2,7 @@
   "id": "922_production_packets",
   "name": "922 Production Packets",
   "description": "Builds the tube cutting list a batch feeds into the 1D cutting optimizer",
-  "version": "1.20.1",
+  "version": "1.21.0",
   "author": "Anthony Sieben",
   "family": "922",
   "icon": "icon.png",
@@ -16,7 +16,7 @@
       "Close the EB 922 Material Use Tracker before you run it - it adds the batch's sheet to it, and can't while the file is open. Everything else it only reads."
     ],
     "how_it_works": [
-      "A window lists two steps, one for each half of the job, with everything selected. Click a step's name to show its options. Step 1 holds Make the tracker sheet, Build the cutting list and Bind the packet drawings. Step 2 builds the production run binders, and it's skipped on its own until your 1Ds are in the batch's TechDeck Packets folder. Clear anything you want to skip, then click Run Selected.",
+      "A window lists two steps, one for each half of the job, and you pick one: selecting step 2 clears step 1, and the other way round. Step 1 is selected when it opens. Click a step's name to show its options. Step 1 holds Make the tracker sheet, Build the cutting list and Bind the packet drawings. Step 2 builds the production run binders from your 1Ds in the batch's TechDeck Packets folder. Clear any option you want to skip, then click Run Selected.",
       "Under step 2: the marked-up 1Ds and cover sheets together, then a checkbox for each binder - PALLET 1, PALLET 2, PALLET 3 and SAW TUBES. One you clear is left as it is on disk, and the binders use what is already there.",
       "You pick the Batch folder.",
       "It reads every tube on the batch off the Pallet Organizer and groups them by source material and pallet - 1, 2, 3, and SAW on its own.",

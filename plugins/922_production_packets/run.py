@@ -84,7 +84,7 @@ assert _TS_SPEC is not None and _TS_SPEC.loader is not None
 ts = _ilu.module_from_spec(_TS_SPEC)
 _TS_SPEC.loader.exec_module(ts)
 
-VERSION = "1.20.1"
+VERSION = "1.21.0"
 
 PACKETS_FOLDER = "Production Packets"
 PACKETS_SUBFOLDER = "TechDeck Packets"   # our own folder; nothing to overwrite
@@ -1482,6 +1482,10 @@ STEP_TRACKER = "tracker_sheet"
 STEP_LIST = "cutting_list"
 STEP_PACKETS = "packet_drawings"
 STEP_BINDERS = "run_binders"
+# Step 1 and step 2 are EITHER/OR (v1.21.0): they are two runs of a batch on
+# different days, never one run. Both parents carry this set name, so the
+# window unticks one when the other is ticked (sdk.exclusive_toggle_groups).
+STEPS_SET = "run_of_the_batch"
 # What step 2 builds, each its own tick under it in the window: the two
 # folders the binders are made from (one tick for the pair), then a tick per
 # binder. The window opens before the batch is picked, so the pallets are the
@@ -1500,11 +1504,16 @@ def _dialog_groups() -> list:
     run to the second meant leaving the app, flipping it, and remembering to
     flip it back before the next batch.
 
-    EVERYTHING starts ticked, step 2 and all five options under it
-    (Anthony, 2026-11-23: "Have all of them on by default", then, on seeing
-    step 2 open unticked: "should be toggled by default right?"). That is
-    safe on a batch's FIRST run too: the 1Ds are not nested yet, so step 2
-    finds none and is skipped (v1.16.0).
+    Step 1 and step 2 are EITHER/OR (v1.21.0, Carrie's telemetry row
+    2026-12-08: "STEP 1 AND STEP 2 WONT BE RUN AT THE SAME TIME CAN U MMAKE
+    IT SO THEY CANT BE SELECTED AT THE SAME TIME"; Anthony said make it so
+    2026-12-14). Ticking one unticks the other. Step 1 opens ticked, because
+    the window opens before the batch is picked and the first run of a batch
+    is step 1; every option under both steps still starts ticked (Anthony,
+    2026-11-23: "Have all of them on by default"). Until v1.21.0 both steps
+    opened ticked, and a batch's second run left step 1 ticked unless
+    somebody cleared it - rebuilding the cutting list and the packet binders
+    again on the day the binders were wanted.
 
     The window is deliberately NOT sticky (no remember_as): the two runs of
     a batch want different ticks, so "what I ticked last time" is the wrong
@@ -1520,6 +1529,7 @@ def _dialog_groups() -> list:
         {"key": STEP_ONE,
          "label": "Build the production packets (step 1)",
          "checked": True,
+         "exclusive": STEPS_SET,
          "children": [
              {"key": STEP_TRACKER,
               "label": "Make the tracker sheet",
@@ -1535,7 +1545,8 @@ def _dialog_groups() -> list:
          # short on purpose: the window clips a label past ~45 characters,
          # and the subtext already says step 2 waits for the 1Ds
          "label": "Build the production run binders (step 2)",
-         "checked": True,
+         "checked": False,
+         "exclusive": STEPS_SET,
          # Asked for 2026-11-23. A part left unticked is not rebuilt and
          # not deleted - the binders use what is already on disk.
          "children": [
@@ -1562,8 +1573,8 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
         params, _dialog_groups(),
         window_title="922 Production Packets",
         header="922 Production Packets - Select Steps",
-        subtext=("Steps run top to bottom. Uncheck a step to skip it. Step 2 "
-                 "is skipped until your 1Ds are in the TechDeck Packets "
+        subtext=("Pick step 1 or step 2 - they are two separate runs of the "
+                 "batch. Step 2 needs your 1Ds in the TechDeck Packets "
                  "folder. Click a step's name to choose what it builds."),
         run_button_text="Run Selected",
     )
@@ -1582,6 +1593,11 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
     if one.get("enabled") and not step_one:
         log("Step 1 was selected with nothing under it selected - skipped.")
     do_binders = bool(choices.get(STEP_BINDERS, {}).get("enabled"))
+    if step_one and do_binders:
+        # Only an older window without either/or support can send both.
+        log("Step 1 and step 2 are separate runs of a batch - running "
+            "step 1 only. Run the app again for step 2.")
+        do_binders = False
     binder_opts = dict(choices.get(STEP_BINDERS, {}).get("options") or {})
     if do_binders and binder_opts and not any(binder_opts.values()):
         log("Step 2 was selected with nothing under it selected - skipped.")
@@ -1600,20 +1616,15 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
     log(f"Batch {batch_no}: {batch_path}")
     progress_callback(5)
 
-    # Both halves ticked in one pass share the bar, half each. That is a
-    # re-run - the 1Ds have to exist already - but nothing stops it.
+    # One step per run (v1.21.0) - the window makes them either/or.
     if step_one:
         _step_one(params, log, batch_no, batch_path, root_922,
-                  (lambda p: progress_callback(p // 2)) if do_binders
-                  else progress_callback,
-                  cancel_event, do_list, do_packets, more_to_come=do_binders,
+                  progress_callback, cancel_event, do_list, do_packets,
                   do_tracker=do_tracker)
-    if do_binders:
+    elif do_binders:
         finished = _run_step_two(
             params, settings, log, batch_no, batch_path, root_922,
-            (lambda p: progress_callback(50 + p // 2)) if step_one
-            else progress_callback,
-            cancel_event, binder_opts, after_step_one=step_one)
+            progress_callback, cancel_event, binder_opts)
         if not finished:
             return
 
@@ -1709,13 +1720,13 @@ def _say_nest_next(log):
 
 
 def _run_step_two(params, settings, log, batch_no, batch_path, root_922,
-                  progress_callback, cancel_event, options=None,
-                  after_step_one=False) -> bool:
+                  progress_callback, cancel_event, options=None) -> bool:
     """Step 2 and what the run says about it. False = the user backed out.
 
-    No 1Ds yet is the normal end of a batch's first run, so behind step 1 it
-    is a skip. With step 2 alone it is the whole run failing to do what was
-    asked, so that one stops with an error.
+    Step 2 is its own run (v1.21.0), so no 1Ds is the whole run failing to do
+    what was asked, and it stops with an error that says what is missing.
+    Until v1.21.0 step 2 could ride behind step 1 in one run, where no 1Ds
+    was the normal end of a batch's first run and only skipped.
     """
     log("Step 2: the production run binders")
     done = _step_two(params, settings, log, batch_no, batch_path,
@@ -1723,18 +1734,12 @@ def _run_step_two(params, settings, log, batch_no, batch_path, root_922,
     if cancel_event.is_set():
         return False
     if done is None:
-        if not after_step_one:
-            raise sdk.UserFacingError(
-                f"There are no 1Ds for batch {batch_no} in its "
-                f"{PACKETS_SUBFOLDER} folder.",
-                "Nest the materials and save one PDF per packet in that "
-                "folder, named after it (1.1.pdf, SAW.2.pdf). Then run this "
-                "again.")
-        log(f"Step 2 skipped: there are no 1Ds in the {PACKETS_SUBFOLDER} "
-            f"folder yet.")
-        _say_nest_next(log)
-        progress_callback(100)
-        return True
+        raise sdk.UserFacingError(
+            f"There are no 1Ds for batch {batch_no} in its "
+            f"{PACKETS_SUBFOLDER} folder.",
+            "Nest the materials and save one PDF per packet in that "
+            "folder, named after it (1.1.pdf, SAW.2.pdf). Then run this "
+            "again.")
     run_dir, written, marked, total = done
     log(f"{marked} of {total} packet(s) have a marked-up 1D, "
         f"{len(written)} binder(s) built")
@@ -1760,8 +1765,7 @@ def _run_step_two(params, settings, log, batch_no, batch_path, root_922,
 
 
 def _step_one(params, log, batch_no, batch_path, root_922, progress_callback,
-              cancel_event, do_list, do_packets, more_to_come=False,
-              do_tracker=False):
+              cancel_event, do_list, do_packets, do_tracker=False):
     """Step 1: the batch's sheet in the Material Use Tracker, then every
     tube's length, the cutting list workbook and the packet drawings -
     whichever were ticked - and the report.
@@ -1911,5 +1915,4 @@ def _step_one(params, log, batch_no, batch_path, root_922, progress_callback,
                     prefix="[REPORT]")
 
     # step 1 ends by saying what has to happen before step 2 can run
-    if not more_to_come:
-        _say_nest_next(log)
+    _say_nest_next(log)
