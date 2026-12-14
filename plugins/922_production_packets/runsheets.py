@@ -310,7 +310,11 @@ DEFAULT_FILLS = PALLET_FILLS["1"]              # a pallet 4 has never happened
 # tints of the SAME stock colours, so each template shade maps to the same
 # rung of the pallet's own family. Pallet 1 already IS the template's green,
 # so it has no entry and that template text is left exactly as Carrie set it.
-NOTE_HEAD_COLORS = {"70AD47": {"2": "FFC000", "3": "5B9BD5"},
+# Pallet 2's 7000-page gold is Excel's "Gold, Darker 25%" (BF8F00), not the
+# full-strength FFC000: Carrie, 2026-12-08, "THE YELLOW FONT IN THE 'PALLET 2'
+# PDF ... CAN YOU MAKE IT A FEW SHADES DARKER?" (v1.20.1). The SAW page's
+# lighter FFD966 was not part of the ask and is unchanged.
+NOTE_HEAD_COLORS = {"70AD47": {"2": "BF8F00", "3": "5B9BD5"},
                     "A8D08D": {"2": "FFD966", "3": "9DC3E6"}}
 FILL_SAW_ORDER = "FFFF00" # an ORDER using a saw cut material - yellow
 FILL_SAW_MAT = "D9D9D9"   # that material's NAME cell in MATERIAL REQUIRED - grey
