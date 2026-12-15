@@ -187,6 +187,13 @@ def _norm(s):
     return re.sub(r"\s+", " ", str(s if s is not None else "").strip()).upper()
 
 
+def _log_sheet(wb):
+    """The rework log's sheet: by name, then by its headers, else None. Never
+    the one left open - append_record WRITES to what this returns (v1.0.1)."""
+    return sdk.sheet_by_headers(wb, ["DATE", "FAILURE MODE"], name=SHEET_NAME,
+                                max_scan=10)
+
+
 def load_records(path, log=print):
     """Read the log into a list of dicts. Empty list if the file does not exist yet."""
     path = Path(path)
@@ -194,8 +201,11 @@ def load_records(path, log=print):
         return []
     wb = sdk.load_workbook_resilient(path, log=log, data_only=True, read_only=True)
     try:
-        ws = wb[SHEET_NAME] if SHEET_NAME in wb.sheetnames else wb.active
-        rows = list(ws.iter_rows(values_only=True))
+        ws = _log_sheet(wb)
+        if ws is None:
+            log(f"WARNING: {path.name} has no '{SHEET_NAME}' sheet and no "
+                f"sheet with its headers - showing no records")
+        rows = list(ws.iter_rows(values_only=True)) if ws is not None else []
     finally:
         wb.close()
     if not rows:
@@ -295,7 +305,10 @@ def append_record(path, record, log=print, attempts=12):
         try:
             if sdk.exists(path):
                 wb = sdk.load_workbook_resilient(path, log=log)
-                ws = wb[SHEET_NAME] if SHEET_NAME in wb.sheetnames else wb.active
+                ws = _log_sheet(wb)
+                if ws is None:
+                    ws = wb.create_sheet(SHEET_NAME)
+                    ws.append(HEADERS)
             else:
                 wb = openpyxl.Workbook()
                 ws = wb.active

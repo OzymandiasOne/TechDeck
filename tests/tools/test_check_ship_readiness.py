@@ -563,3 +563,63 @@ def test_e18_the_whole_plugin_roster_is_clean():
         for line_no, name in C.find_raw_office_dispatch(tree):
             offenders.append(f"{py.relative_to(ROOT)}:{line_no} {name}")
     assert offenders == []
+
+
+# ------------------------------------------------- E19: the sheet left open
+
+def _open_sheet(src: str) -> list[str]:
+    return [name for _line, name in
+            C.find_open_sheet_reads(ast.parse(textwrap.dedent(src)))]
+
+
+def test_e19_flags_active_on_a_loaded_workbook():
+    assert _open_sheet("""
+        def a(p):
+            wb = sdk.load_workbook_resilient(p)
+            ws = wb.active
+        def b(p):
+            book = retry(openpyxl.load_workbook, p)
+            return book["PO"] if "PO" in book.sheetnames else book.active
+        def c(p):
+            return load_workbook(p).active
+        def d(wb):
+            return wb.active
+    """) == ["wb", "book", "load_workbook()", "wb"]
+
+
+def test_e19_flags_a_load_or_create_that_reads_active_after_both():
+    assert _open_sheet("""
+        def run(p):
+            if sdk.exists(p):
+                wb = sdk.load_workbook_resilient(p)
+            else:
+                wb = Workbook()
+            ws = wb.active
+    """) == ["wb"]
+
+
+def test_e19_a_new_workbook_and_setting_active_pass():
+    assert _open_sheet("""
+        def run(p):
+            if sdk.exists(p):
+                wb = sdk.load_workbook_resilient(p)
+                ws = sdk.sheet_by_headers(wb, ["DYPN"], name="PO")
+            else:
+                wb = Workbook()
+                ws = wb.active
+            wb.active = 0
+            wb = openpyxl.Workbook()
+            wb.remove(wb.active)
+            on = self.active or item.active
+    """) == []
+
+
+def test_e19_nothing_in_the_repo_reads_the_open_sheet():
+    """The app package too: the shared PO reader had the same fallback."""
+    offenders = []
+    for tree_dir in ("plugins", "techdeck"):
+        for py in sorted((ROOT / tree_dir).rglob("*.py")):
+            tree = ast.parse(py.read_text(encoding="utf-8"))
+            offenders += [f"{py.relative_to(ROOT)}:{line} {name}"
+                          for line, name in C.find_open_sheet_reads(tree)]
+    assert offenders == []

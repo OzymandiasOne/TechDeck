@@ -1477,6 +1477,38 @@ def visible_sheetnames(wb) -> list:
     return [n for n in wb.sheetnames if wb[n].sheet_state == "visible"]
 
 
+def sheet_by_headers(wb, required: Iterable[str], name: Optional[str] = None,
+                     **scan):
+    """The worksheet to use: the one called `name`, else the first VISIBLE
+    sheet carrying every header in `required`, else None.
+
+    Use this instead of `wb.active`, which is whatever sheet the last person
+    was looking at when they saved. 911 Batch Repeater read the Master Parts
+    List that way and stopped with a false "no header row" when another sheet
+    was open, and 911 PO PDF Extractor APPENDED its rows to the open sheet
+    (2026-12-15). Gate E19.
+
+    `name` matches exactly first, then ignoring case and outer spaces; a sheet
+    with the right name wins even when its headers are wrong, so the caller's
+    own "no header row" message still names the right sheet. Chart sheets are
+    never returned. Extra keywords go to :func:`find_header_row`.
+    """
+    sheets = list(wb.worksheets)
+    if name:
+        key = name.strip().upper()
+        hit = (next((ws for ws in sheets if ws.title == name), None)
+               or next((ws for ws in sheets
+                        if ws.title.strip().upper() == key), None))
+        if hit is not None:
+            return hit
+    required = list(required)
+    for ws in sheets:
+        if ws.sheet_state == "visible" and \
+                find_header_row(ws, required, **scan)[0] is not None:
+            return ws
+    return None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 922 shop-print trees (CAD-AND-SHOP-PRINTS / 7000)
 #
@@ -1805,7 +1837,9 @@ def read_qf_qu_09(po_path: Path):
 
     wb = load_workbook_resilient(po_path, data_only=True)
     try:
-        ws = wb['PO'] if 'PO' in wb.sheetnames else wb.active
+        ws = sheet_by_headers(wb, ['ORDER', 'DYPN', 'SOURCE MATERIAL'], name='PO')
+        if ws is None:
+            return order_to_serials, dypn_to_order_serial
         header_row, cols = find_header_row(ws, ['ORDER', 'DYPN', 'SOURCE MATERIAL'])
         if header_row is None:
             return order_to_serials, dypn_to_order_serial

@@ -345,6 +345,19 @@ def _find_header_col(ws, header_name: str, header_row: int):
     return None
 
 
+def _batch_sheet(wb, batch_list_path: Path):
+    """The BATCH LIST's 'BATCH' sheet, or the visible sheet holding its
+    headers when it was renamed - never just the one left open (v2.6.2)."""
+    ws = sdk.sheet_by_headers(wb, ["Nest Pkg Nbr", "DYPN"], name="BATCH")
+    if ws is None:
+        wb.close()
+        raise sdk.UserFacingError(
+            f"{batch_list_path.name} has no 'BATCH' sheet.",
+            "Check that the sheet with the 'Nest Pkg Nbr' and 'DYPN' columns "
+            "is still there and isn't hidden, then run this again.")
+    return ws
+
+
 def _get_unique_nests_from_batch_list(batch_list_path: Path) -> list:
     """
     Read the BATCH LIST 'BATCH' sheet.
@@ -355,7 +368,7 @@ def _get_unique_nests_from_batch_list(batch_list_path: Path) -> list:
     follow the same ordering the operator sees in the file system.
     """
     wb = sdk.load_workbook_resilient(batch_list_path, data_only=True)
-    ws = wb["BATCH"] if "BATCH" in wb.sheetnames else wb.active
+    ws = _batch_sheet(wb, batch_list_path)
 
     nest_col = _find_header_col(ws, "Nest Pkg Nbr", header_row=3)
     if nest_col is None:
@@ -482,7 +495,7 @@ def _resolve_dypn_qty_col(batch_list_path: Path, nest_packages_folder: Path,
     """
     HEADER_ROW = 3
     wb = sdk.load_workbook_resilient(batch_list_path, data_only=True)
-    ws = wb["BATCH"] if "BATCH" in wb.sheetnames else wb.active
+    ws = _batch_sheet(wb, batch_list_path)
 
     col_labeled = _find_header_col(ws, "DYPN QTY", HEADER_ROW)
     col_mat = _find_header_col_prefix(ws, "Material Amount", HEADER_ROW)
@@ -563,7 +576,7 @@ def _swap_batch_list_headers(batch_list_path: Path, col_a: int, col_b: int, log)
     """
     try:
         wb = sdk.load_workbook_resilient(batch_list_path)
-        ws = wb["BATCH"] if "BATCH" in wb.sheetnames else wb.active
+        ws = _batch_sheet(wb, batch_list_path)
         a, b = ws.cell(3, col_a).value, ws.cell(3, col_b).value
         ws.cell(3, col_a).value = b
         ws.cell(3, col_b).value = a
@@ -598,7 +611,7 @@ def _get_batch_rows_for_nest(batch_list_path: Path, nest_number: str,
     Returns list of 6-tuples in that order.
     """
     wb = sdk.load_workbook_resilient(batch_list_path, data_only=True)
-    ws = wb["BATCH"] if "BATCH" in wb.sheetnames else wb.active
+    ws = _batch_sheet(wb, batch_list_path)
 
     HEADER_ROW = 3
 

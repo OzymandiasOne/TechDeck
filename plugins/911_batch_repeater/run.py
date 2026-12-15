@@ -1,7 +1,7 @@
 r"""
 911 Repeater Plugin
 ===================
-v3.2.0 — MPL-driven repeat pull, rebuilt around the modern 911 workflow.
+v3.2.2 — MPL-driven repeat pull, rebuilt around the modern 911 workflow.
 Batch selection is a folder pick as of 3.1.0; 3.2.0 made the Sentry Drone
 pick TWO-PHASE — it locks the nests too (see Workflow step 2/5).
 
@@ -56,6 +56,7 @@ except ModuleNotFoundError:
 
 
 MPL_FILENAME = "911 MASTER PARTS LIST.xlsx"
+MPL_SHEET = "MASTER PARTS"          # what tools/build_911_mpl.py calls it
 
 # Nest-number-shaped folder names (Hard Rule 3) — filters out support folders
 # like NEST PACKAGES / DTSV FILES / WPDD SKETCHES in the batch folder.
@@ -72,11 +73,16 @@ def _default_mpl_path(qtdr_root: Path) -> Path:
 
 
 def _load_mpl_index(mpl_path: Path, log) -> dict[str, list[dict]]:
-    """DYPN (upper) -> [{'batch','nest','status','rel'}] from the MPL."""
+    """DYPN (upper) -> [{'batch','nest','status','rel'}] from the MPL.
+
+    The sheet is found by name, then by its headers - never by which one was
+    open when the list was last saved (v3.2.2)."""
     wb = sdk.load_workbook_resilient(mpl_path, data_only=True, log=log)
     try:
-        ws = wb.active
-        header_row, cols = sdk.find_header_row(ws, ["DYPN", "SOURCE FOLDER"])
+        wanted = ["DYPN", "SOURCE FOLDER"]
+        ws = sdk.sheet_by_headers(wb, wanted, name=MPL_SHEET)
+        header_row, cols = (sdk.find_header_row(ws, wanted) if ws is not None
+                            else (None, {}))
         if header_row is None:
             raise sdk.UserFacingError(
                 f"{mpl_path.name} has no DYPN / SOURCE FOLDER header row.",

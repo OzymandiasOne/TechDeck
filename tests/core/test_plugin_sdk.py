@@ -571,3 +571,33 @@ class TestFlattenedWorkPacket:
         from techdeck.core import plugin_sdk as sdk
         assert sdk._squash("  lead\ttrade\n922 ") == "LEADTRADE922"
         assert sdk._squash(None) == ""
+
+
+# ── sheet_by_headers (never the sheet somebody left open) ───────────────────
+def _three_sheets():
+    import openpyxl
+    wb = openpyxl.Workbook()
+    wb.active.title = "Notes"
+    staging = wb.create_sheet("FORMING")
+    staging.append(["DYPN", "QTY"])
+    staging.sheet_state = "hidden"
+    wb.create_sheet("PO- 4130").append(["dypn ", "Qty"])
+    return wb
+
+
+def test_sheet_by_headers_prefers_the_name_then_the_headers():
+    wb = _three_sheets()
+    find = plugin_sdk.sheet_by_headers
+    assert find(wb, ["DYPN", "QTY"]).title == "PO- 4130"      # hidden loses
+    assert find(wb, ["DYPN", "QTY"], name="notes ").title == "Notes"
+    assert find(wb, ["DYPN", "QTY"], name="BATCH").title == "PO- 4130"
+    assert find(wb, ["DYPN", "NEST"]) is None
+    assert find(wb, ["DYPN", "NEST"], name="BATCH") is None
+
+
+def test_sheet_by_headers_ignores_the_open_sheet_and_charts():
+    wb = _three_sheets()
+    wb.create_chartsheet("Chart", 0)
+    for i in range(len(wb.sheetnames)):
+        wb.active = i
+        assert plugin_sdk.sheet_by_headers(wb, ["DYPN", "QTY"]).title == "PO- 4130"

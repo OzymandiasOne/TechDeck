@@ -128,6 +128,12 @@ Checks (E = error, fails the build; W = warning):
       instead of failing. Without it the failure is silent: pywin32 builds the
       next object it hands back with no type info, and `rng.Copy()` then dies
       as "'bool' object is not callable" (911 Setup, P039, 2026-12-01).
+  E19 no `wb.active` on a workbook that was LOADED (Hard Rule 2): it is
+      whatever sheet the last person was looking at when they saved. 911 Batch
+      Repeater stopped with a false "no header row" when another sheet was
+      open, and 911 PO PDF Extractor appended its rows to somebody's notes
+      without a word (2026-12-15). Use sdk.sheet_by_headers(wb, headers,
+      name=...). A brand-new Workbook()'s .active is fine - it has one sheet.
 
 Output is ASCII only (this runs from build.ps1).
 """
@@ -592,6 +598,82 @@ def find_raw_office_dispatch(tree: ast.AST) -> list[tuple[int, str]]:
     return sorted(hits)
 
 
+# E19: reading whichever sheet was left open in somebody's workbook.
+_WORKBOOK_LOADERS = {"load_workbook", "load_workbook_resilient"}
+
+
+def _mentions_loader(expr: ast.AST) -> bool:
+    """True when `expr` loads a workbook, even through a retry wrapper that is
+    handed the loader as an argument."""
+    return any((isinstance(n, ast.Name) and n.id in _WORKBOOK_LOADERS)
+               or (isinstance(n, ast.Attribute) and n.attr in _WORKBOOK_LOADERS)
+               for n in ast.walk(expr))
+
+
+def find_open_sheet_reads(tree: ast.AST) -> list[tuple[int, str]]:
+    """(line, name) of every `.active` READ on a loaded workbook. Setting
+    `wb.active = 0` is fine, and so is a brand-new Workbook()'s .active.
+
+    Judged by the assignment nearest above the read. When that one sits in a
+    branch the read is outside of (`if exists: wb = load(...)  else: wb =
+    Workbook()`, then `wb.active`), any load above it counts. A workbook that
+    arrives as a function argument counts as loaded."""
+    hits: set[tuple[int, str]] = set()
+
+    def scan_scope(body: list, params: set[str]) -> None:
+        binds: list[tuple[int, str, bool, tuple]] = []
+        reads: list[tuple[int, str, tuple]] = []
+        nested: list = []
+
+        def walk(node: ast.AST, blocks: tuple) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                nested.append(node)
+                return
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        binds.append((node.lineno, target.id,
+                                      _mentions_loader(node.value), blocks))
+            if isinstance(node, ast.Attribute) and node.attr == "active" \
+                    and isinstance(node.ctx, ast.Load):
+                if isinstance(node.value, ast.Name):
+                    reads.append((node.lineno, node.value.id, blocks))
+                elif isinstance(node.value, ast.Call) \
+                        and _mentions_loader(node.value):
+                    hits.add((node.lineno, "load_workbook()"))
+            for _field, value in ast.iter_fields(node):
+                if isinstance(value, list):
+                    inner = (blocks + (id(value),)
+                             if value and isinstance(value[0], ast.stmt)
+                             else blocks)
+                    for child in value:
+                        if isinstance(child, ast.AST):
+                            walk(child, inner)
+                elif isinstance(value, ast.AST):
+                    walk(value, blocks)
+
+        for stmt in body:
+            if not _is_main_guard(stmt):
+                walk(stmt, ())
+        for line, name, blocks in reads:
+            above = sorted(b for b in binds if b[1] == name and b[0] <= line)
+            if not above:
+                if name in params and name in ("wb", "workbook", "book"):
+                    hits.add((line, name))
+                continue
+            _l, _n, loaded, where = above[-1]
+            same_branch = blocks[:len(where)] == where
+            if loaded or (not same_branch and any(b[2] for b in above)):
+                hits.add((line, name))
+        for fn in nested:
+            args = fn.args
+            scan_scope(fn.body, {a.arg for a in
+                                 args.posonlyargs + args.args + args.kwonlyargs})
+
+    scan_scope(tree.body if isinstance(tree, ast.Module) else [tree], set())
+    return sorted(hits)
+
+
 # ---------------------------------------------------------------- spec parsing
 
 def parse_spec() -> tuple[list[str], list[tuple[str, str]]]:
@@ -902,6 +984,15 @@ def check_plugin(plugin_dir: Path, available_fp: set[str], available_tp: set[str
                 f"\"'bool' object is not callable\"; use "
                 f"sdk.start_office_app(prog_id) (early_bound=True for "
                 f"EnsureDispatch), which retries while Office is busy"
+            )
+
+        # --- reading whichever sheet was left open (E19, Hard Rule 2)
+        for line_no, name in find_open_sheet_reads(tree):
+            errors.append(
+                f"E19 {pid}: {rel}:{line_no} reads {name}.active on a loaded "
+                f"workbook - that is whatever sheet the last person left open "
+                f"(Hard Rule 2); use sdk.sheet_by_headers(wb, [headers], "
+                f"name='...')"
             )
 
         fp, tp, rel_count = extract_imports(py_file, "", module_map)
