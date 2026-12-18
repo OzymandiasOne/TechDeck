@@ -1650,6 +1650,9 @@ GANTT_ROWS = [
     ("SECTION", "902 QTDR WORKFLOW"),
     ("902 DXF Prep", GANTT_DONE, 1, "2026-06", "2026-07"),
     ("902 Batch Validator", GANTT_DONE, 1, "2026-09", "2026-09"),
+    # Scott's Auburn pricing ask; v1 built 2026-12-18, go-live Jan 11 2027.
+    # Waiting on Tim (powder coat + weld) and Chris (blank Rev E, side-by-side).
+    ("902 Estimator (Auburn Pricing)", GANTT_DEV, 0.6, "2026-12", "2027-01"),
     ("902 Documentation & Paperwork Rebuild (Automation Prep)",
      GANTT_DEV, 0.6, "2026-08", "2026-10"),
     ("902 Setup App Suite (Mirrors 911/922 Toolchains)",
