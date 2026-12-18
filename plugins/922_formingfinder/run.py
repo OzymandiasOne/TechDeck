@@ -86,9 +86,13 @@ _XL_TYPE_PDF = 0          # xlTypePDF
 MAX_FORM_THK = 1.0
 PROBLEM_PDF = "_Problem Drawings.pdf"      # the name 922 Production Packets uses
 # The number written against THK: 'OSS 1.00 THK', '0SS .625 THK',
-# '0.625THK1.5W THK', '2.0 Width X 0.75 THK'.
-_THK_NUM_RE = re.compile(r'(\d+(?:\.\d+)?|\.\d+)\s*(?:"|IN\b\.?)?\s*THK',
-                         re.IGNORECASE)
+# '0.625THK1.5W THK', '2.0 Width X 0.75 THK', and a fraction - '3/4 THK',
+# '1-1/4" THK' - which is tried FIRST at each position: the decimal branch
+# alone reads '3/4 THK' as 4 (code review, 0.8.14).
+_THK_NUM_RE = re.compile(
+    r'((?:\d+[\s-]+)?\d+\s*/\s*\d+|\d+(?:\.\d+)?|\.\d+)\s*(?:"|IN\b\.?)?\s*THK',
+    re.IGNORECASE)
+_FRACTION_RE = re.compile(r'^(?:(\d+)[\s-]+)?(\d+)\s*/\s*(\d+)$')
 
 
 # DYPN helpers -----------------------------------------------------------------
@@ -273,15 +277,32 @@ def _plate_thickness(desc: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
+def _thk_inches(thk: str) -> Optional[float]:
+    """'1.00' -> 1.0, '3/4' -> 0.75, '1-1/4' -> 1.25; None if unreadable."""
+    m = _FRACTION_RE.match(thk.strip())
+    if m:
+        whole, num, den = m.groups()
+        if int(den) == 0:
+            return None
+        return int(whole or 0) + int(num) / int(den)
+    try:
+        return float(thk)
+    except ValueError:
+        return None
+
+
 def _too_thick(pdf_name: str, desc: str) -> Optional[str]:
     """'ERROR - 1.00 THK' for a formed PLATE 1" or thicker - one the shop does
     not form - else None. A flat bar is never held back (the shop's limit is
     for plate): its drawing is a ' BAR' file, or its description says FLAT BAR.
     """
-    if " BAR" in pdf_name or _material_kind(desc) == "bar":
+    # The description is tested for FLAT BAR directly: _material_kind calls
+    # 'THK + FLAT BAR' a plate, and flat bar descriptions carry THK.
+    if " BAR" in pdf_name or _BAR_RE.search(desc or ""):
         return None
     thk = _plate_thickness(desc)
-    if thk is None or float(thk) < MAX_FORM_THK:
+    inches = _thk_inches(thk) if thk else None
+    if inches is None or inches < MAX_FORM_THK:
         return None
     return f"{getattr(sdk, 'BENT_PLATES_ERROR', 'ERROR')} - {thk} THK"
 

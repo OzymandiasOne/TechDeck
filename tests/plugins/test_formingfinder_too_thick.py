@@ -83,6 +83,30 @@ def test_no_thickness_is_not_an_error(ff):
     assert ff._too_thick("H1-2 PLT F.pdf", "") is None
 
 
+# Code review, 0.8.14: a fraction read only as its last number ('3/4 THK' -> 4),
+# and a FLAT BAR described with THK, both came out as ERROR.
+@pytest.mark.parametrize("desc, written, inches", [
+    ("OSS 3/4 THK X 6 X 10", "3/4", 0.75),
+    ('OSS 1/2" THK', "1/2", 0.5),
+    ("OSS 1-1/4 THK", "1-1/4", 1.25),
+    ("OSS 1 1/2 THK", "1 1/2", 1.5),
+])
+def test_a_fraction_is_read_as_a_fraction(ff, desc, written, inches):
+    assert ff._plate_thickness(desc) == written
+    assert ff._thk_inches(written) == inches
+
+
+def test_a_fraction_under_1_inch_is_formed_and_over_is_held_back(ff):
+    assert ff._too_thick("H1-2 PLT F.pdf", "OSS 3/4 THK X 6 X 10") is None
+    assert ff._too_thick("H1-2 PLT F.pdf", "OSS 1-1/4 THK") == "ERROR - 1-1/4 THK"
+
+
+def test_a_flat_bar_described_with_thk_is_never_held_back(ff):
+    # _material_kind calls THK + FLAT BAR a plate; the bar test must not.
+    assert ff._material_kind("FLAT BAR 1.00THK2.0W THK") == "plate"
+    assert ff._too_thick("H3-2 PLT F.pdf", "FLAT BAR 1.00THK2.0W THK") is None
+
+
 # --- the shared ERROR word ---------------------------------------------------
 
 @pytest.mark.parametrize("note, is_error", [
