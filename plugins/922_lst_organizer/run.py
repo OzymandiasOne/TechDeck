@@ -72,7 +72,7 @@ except ModuleNotFoundError:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
     from techdeck.core import plugin_sdk as sdk
 
-VERSION = "3.4.0"
+VERSION = "3.4.1"
 
 NEEDS_REVIEW_FOLDER = "Needs Review"
 

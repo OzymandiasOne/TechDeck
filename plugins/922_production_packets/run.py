@@ -84,7 +84,7 @@ assert _TS_SPEC is not None and _TS_SPEC.loader is not None
 ts = _ilu.module_from_spec(_TS_SPEC)
 _TS_SPEC.loader.exec_module(ts)
 
-VERSION = "1.21.0"
+VERSION = "1.21.1"
 
 PACKETS_FOLDER = "Production Packets"
 PACKETS_SUBFOLDER = "TechDeck Packets"   # our own folder; nothing to overwrite
