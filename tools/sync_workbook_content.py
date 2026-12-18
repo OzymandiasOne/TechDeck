@@ -2502,6 +2502,7 @@ GANTT_NOTES = [
      "find the renamed planning schedule. The new pricing estimator was "
      "held back for a later release.",
      "Live to the team. The release check found a schedule fix written in "
-     "September that had never shipped; it went out in this release. "
-     "3,182 automated tests green."),
+     "September that had never shipped; it went out in this release. A "
+     "pre-release code review found five issues; all five were fixed before "
+     "the build. 3,193 automated tests green."),
 ]
