@@ -209,11 +209,13 @@ TOOL_SECTIONS = [
    "team's own pricing workbook.",
    "Pastes the customer's part list into a copy of the current pricing "
    "workbook, measures every raw part file, marks the parts that qualify for "
-   "the small-round-part rate, groups and subtotals the lines by hull, and "
-   "flags each line a person should check -- a missing or unreadable part "
-   "file, an open outline, a material the price table does not know, or a "
-   "listed square footage that cannot match the part. Never writes over an "
-   "existing file; forming and extra operations are still entered by hand.",
+   "the small-round-part rate, fills in the cut method, press brake and bend "
+   "count from earlier quotes for the same part or the bend marks in the "
+   "customer's file, groups and subtotals the lines by hull, and flags each "
+   "line a person should check -- a missing or unreadable part file, an open "
+   "outline, a material the price table does not know, a listed square "
+   "footage that cannot match the part, or a bend count that is only an "
+   "estimate. Never writes over an existing file.",
    "Active", "0.8.14"),
  ]),
  ("QUALITY, ESTIMATING & SHOP TOOLS", [
