@@ -1736,6 +1736,23 @@ def note_asks_bend(note) -> bool:
     return "bend" in text and "?" in text
 
 
+# A formed part the shop will NOT form. The shop forms plate under 1" thick,
+# but a PO still marks a thicker plate for bending now and then - sent to us in
+# error (2026-12-18). 922 FormingFinder lists such a part on the organizer's
+# Bent Plates sheet anyway, grouped at the bottom with NOTES starting 'ERROR',
+# and 922 Kitting skips every ERROR row, so no kit page stamps it FORMED. This
+# word and this test are the contract between the two apps; a person typing
+# ERROR into a row's NOTES gets the same treatment.
+BENT_PLATES_ERROR = "ERROR"
+_BENT_PLATES_ERROR_RE = re.compile(r"\bERROR\b", re.IGNORECASE)
+
+
+def bent_plates_error(note) -> bool:
+    """True when a Bent Plates NOTES cell marks the row an ERROR: the part is
+    listed, but nobody forms it and 922 Kitting gives it no FORMED tag."""
+    return bool(_BENT_PLATES_ERROR_RE.search(str(note or "")))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 922 tube materials + PO (QF-QU-09) reading
 #

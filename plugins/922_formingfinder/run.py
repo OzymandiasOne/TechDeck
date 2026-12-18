@@ -76,6 +76,19 @@ DISCLAIMER_ROW = 38
 DISCLAIMER_HEIGHT = 36.0
 _XL_TYPE_PDF = 0          # xlTypePDF
 
+# The shop forms plate UNDER 1" thick. A PO still marks a thicker plate for
+# bending now and then - sent to us in error (2026-12-18, v1.9.0). Such a plate
+# stays on Bent Plates, grouped at the bottom with NOTES 'ERROR - 1.00 THK'
+# (922 Kitting skips ERROR rows, sdk.bent_plates_error), and its drawing goes
+# to PROBLEM_PDF instead of the forming binder. Plates only: a formed flat bar
+# is never held back, whatever its thickness.
+MAX_FORM_THK = 1.0
+PROBLEM_PDF = "_Problem Drawings.pdf"      # the name 922 Production Packets uses
+# The number written against THK: 'OSS 1.00 THK', '0SS .625 THK',
+# '0.625THK1.5W THK', '2.0 Width X 0.75 THK'.
+_THK_NUM_RE = re.compile(r'(\d+(?:\.\d+)?|\.\d+)\s*(?:"|IN\b\.?)?\s*THK',
+                         re.IGNORECASE)
+
 
 # DYPN helpers -----------------------------------------------------------------
 
@@ -168,6 +181,41 @@ def _unique_dest(forming_dir: Path, name: str, used: set[str]) -> Path:
     return forming_dir / candidate
 
 
+def _drop_stale(path: Path, log,
+                why: str = "this run has nothing to put in it") -> bool:
+    """Remove a file an earlier run made that this run has nothing to put in.
+    The user has already said yes to overwriting this batch's forming. A file
+    held open (Acrobat) is a WARNING to delete it by hand, never a failed run."""
+    if not sdk.is_file(path):
+        return False
+    try:
+        os.remove(sdk.long_path(path))
+    except OSError as e:
+        log(f"  WARNING: could not remove the old {path.name} ({e}) - delete it "
+            f"by hand, it no longer matches Bent Plates")
+        return False
+    log(f"  removed the old {path.name} - {why}")
+    return True
+
+
+def _drop_old_copies(forming_dir: Path, too_thick: list[dict], log) -> None:
+    """An earlier run copied every formed part into the forming folder, the
+    too-thick plates too (Batch 520's 1.00 THK R7212590-H8-2). Remove those
+    copies - '<name>' and the second order's '<name> (2)' - so the folder only
+    holds drawings the shop forms. Runs BEFORE this run's copy, so it cannot
+    touch a file this run writes."""
+    if not too_thick or not sdk.is_dir(forming_dir):
+        return
+    names = {f['pdf_path'].name for f in too_thick}
+    pattern = re.compile(
+        "|".join(rf"{re.escape(Path(n).stem)}( \(\d+\))?{re.escape(Path(n).suffix)}"
+                 for n in names), re.IGNORECASE)
+    for old in sdk.files_in(forming_dir, ".pdf"):
+        if pattern.fullmatch(old.name):
+            _drop_stale(old, log, "too thick to form, so it is in "
+                                  f"{PROBLEM_PDF} now")
+
+
 # PO workbook ------------------------------------------------------------------
 
 def _find_po_workbook(doc_folder: Path, batch_no: str) -> Optional[Path]:
@@ -213,6 +261,28 @@ def _material_kind(desc: str) -> str:
     if rod and not (plate or bar):
         return "rod"
     return "unknown"
+
+
+def _plate_thickness(desc: str) -> Optional[str]:
+    """The thickness as written - the first number against THK in a material
+    description ('OSS 1.00 THK / 1.00 THK X 11.50 X 9.75 Length' -> '1.00').
+    The scribe description comes first in the text `_load_material_descs`
+    builds, so it is the one read. None when nothing is written against THK."""
+    m = _THK_NUM_RE.search(desc or "")
+    return m.group(1) if m else None
+
+
+def _too_thick(pdf_name: str, desc: str) -> Optional[str]:
+    """'ERROR - 1.00 THK' for a formed PLATE 1" or thicker - one the shop does
+    not form - else None. A flat bar is never held back (the shop's limit is
+    for plate): its drawing is a ' BAR' file, or its description says FLAT BAR.
+    """
+    if " BAR" in pdf_name or _material_kind(desc) == "bar":
+        return None
+    thk = _plate_thickness(desc)
+    if thk is None or float(thk) < MAX_FORM_THK:
+        return None
+    return f"{getattr(sdk, 'BENT_PLATES_ERROR', 'ERROR')} - {thk} THK"
 
 
 # The batch's PO rows live in two workbooks with the same columns (ORDER / PPN /
@@ -565,6 +635,14 @@ class _PoSources:
                             _load_po_lookup(path, self.log, rows, descs)
                             if rows else {})
         return self._backup
+
+    def description(self, serial: str) -> str:
+        """The material description for a SOURCE MATERIAL serial: the first
+        workbook's, else the fallback's (a part resolved off the QF-QU-09 -
+        Batches 522/523's -89 plates - is only described there)."""
+        key = serial.casefold()
+        return (self.first[2].get(key)
+                or (self.backup()[2] or {}).get(key, ""))
 
 
 def _resolve_part(dypn: str, order: str, pos: _PoSources, log) -> tuple:
@@ -1290,47 +1368,38 @@ def run(params: dict, progress_callback, cancel_event: threading.Event) -> None:
         log(f"  ({dupes} of them are the same part run for more than one order "
             f"- each gets its own binder copy and Bent Plates row)")
 
-    # Phase 2: copy PDFs into Forming subfolder
-    sdk.ensure_dir(forming_dir)
-    log(f"Output folder: {forming_dir}")
-
     # Sort by DYPN then ORDER so the ' (2)' suffix lands on the same order
     # every run (the lower order number keeps the plain filename).
     sorted_for_copy = sorted(
         combined.values(),
         key=lambda e: (e['dypn'].casefold(), (e.get('order') or '').casefold()))
-    copied_paths: list[Path] = []
-    used_names: set[str] = set()
-    for f in sorted_for_copy:
-        if cancel_event.is_set():
-            log("Cancelled.")
-            return
-        src = f['pdf_path']
-        dest = _unique_dest(forming_dir, src.name, used_names)
-        shutil.copy2(sdk.long_path(src), sdk.long_path(dest))
-        methods_str = ",".join(str(m) for m in sorted(f['methods']))
-        log(f"  copied {dest.name}  (order {f.get('order') or '?'}, "
-            f"methods: {methods_str})")
-        copied_paths.append(dest)
-    progress_callback(85)
 
-    # Merge
-    merged_path = forming_dir / f"Forming {batch_no}.pdf"
-    log(f"Merging {len(copied_paths)} PDF(s) into {merged_path.name}")
-    sdk.merge_pdfs(copied_paths, merged_path)
-    progress_callback(90)
-
-    # Build Bent Plates row data (sorted by SOURCE MATERIAL)
+    # Build Bent Plates row data (sorted by SOURCE MATERIAL) BEFORE the copy:
+    # the PO's material says which plates are too thick to form, and those
+    # stay out of the forming binder.
     rows_data: list[dict] = []
     no_source: list[str] = []     # rows 922 Kitting cannot act on (action item)
     rod_lines: list[str] = []     # PO lines that name a rod/tube for a formed part
+    too_thick: list[dict] = []    # plates 1" or thicker -> _Problem Drawings.pdf
     pos = _PoSources(doc_folder, batch_no, po_path, master_rows, master_descs,
                      po_lookup, log)
     for f in sorted_for_copy:
+        sdk.raise_if_cancelled(cancel_event)
         order = f.get('order') or ''
         meta, rod_line = _resolve_part(f['dypn'], order, pos, log)
         if rod_line:
             rod_lines.append(rod_line)
+
+        serial = _serial(meta.get('SOURCE MATERIAL'))
+        error = _too_thick(f['pdf_path'].name,
+                           pos.description(serial)) if serial else None
+        if error:
+            f['error'] = error
+            too_thick.append(f)
+            log(f"  {f['dypn']} (order {order or '?'}) is {serial}, "
+                f"{error.split(' - ', 1)[1]} - the shop forms plate under "
+                f"1\", so it goes on Bent Plates as an ERROR and into "
+                f"{PROBLEM_PDF}, not the forming binder")
 
         # PPN is never blank when the DYPN is filled: it is the DYPN minus its
         # last segment, which both the drawing and the PO always agree on (true
@@ -1351,17 +1420,60 @@ def run(params: dict, progress_callback, cancel_event: threading.Event) -> None:
             'PPN': ppn,
             'DYPN': f['dypn'],
             'SOURCE MATERIAL': meta.get('SOURCE MATERIAL'),
-            'NOTES': _bent_suffix(f['dypn']),
+            'NOTES': error or _bent_suffix(f['dypn']),
+            '_error': bool(error),
         })
 
+    # The ERROR rows go last, grouped together, under everything the shop forms.
     def _sort_key(row):
         sm = row.get('SOURCE MATERIAL')
         dypn = str(row.get('DYPN') or '')
         order = str(row.get('ORDER') or '')
+        if row.get('_error'):
+            return (2, str(sm), dypn, order)
         if sm is None or sm == '':
             return (1, '', dypn, order)
         return (0, str(sm), dypn, order)
     rows_data.sort(key=_sort_key)
+    progress_callback(75)
+
+    # Phase 2: copy the PDFs the shop forms into the Forming subfolder
+    sdk.ensure_dir(forming_dir)
+    log(f"Output folder: {forming_dir}")
+    to_form = [f for f in sorted_for_copy if not f.get('error')]
+    _drop_old_copies(forming_dir, too_thick, log)
+    copied_paths: list[Path] = []
+    used_names: set[str] = set()
+    for f in to_form:
+        if cancel_event.is_set():
+            log("Cancelled.")
+            return
+        src = f['pdf_path']
+        dest = _unique_dest(forming_dir, src.name, used_names)
+        shutil.copy2(sdk.long_path(src), sdk.long_path(dest))
+        methods_str = ",".join(str(m) for m in sorted(f['methods']))
+        log(f"  copied {dest.name}  (order {f.get('order') or '?'}, "
+            f"methods: {methods_str})")
+        copied_paths.append(dest)
+    progress_callback(85)
+
+    # Merge. A binder or problem binder this run has nothing for is removed,
+    # so the folder never holds one that disagrees with Bent Plates.
+    merged_path = forming_dir / f"Forming {batch_no}.pdf"
+    if copied_paths:
+        log(f"Merging {len(copied_paths)} PDF(s) into {merged_path.name}")
+        sdk.merge_pdfs(copied_paths, merged_path)
+    else:
+        log("No part in this batch is thin enough to form - no forming binder.")
+        _drop_stale(merged_path, log)
+    problem_path = forming_dir / PROBLEM_PDF
+    if too_thick:
+        log(f"Merging {len(too_thick)} too-thick plate drawing(s) into "
+            f"{PROBLEM_PDF}")
+        sdk.merge_pdfs([f['pdf_path'] for f in too_thick], problem_path)
+    else:
+        _drop_stale(problem_path, log)
+    progress_callback(90)
 
     # The kit pages are built from the organizer's PO lines, so a formed part
     # listed there only as a rod gets a kit page with no plate on it.
@@ -1405,6 +1517,9 @@ def run(params: dict, progress_callback, cancel_event: threading.Event) -> None:
     log("=" * 50)
     log(f"922 FormingFinder -- Batch {batch_no}")
     log(f"  Total formed parts  : {len(rows_data)}")
+    if too_thick:
+        log(f"  Too thick to form   : {len(too_thick)} (ERROR rows at the bottom "
+            f"of Bent Plates; drawings in {PROBLEM_PDF})")
     log(f"  List PDF            : {list_pdf.name}"
         f"{'' if list_pdf_made else ' (NOT made - see above)'}")
     log("=" * 50)
