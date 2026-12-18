@@ -1,5 +1,5 @@
 """
-902 Estimator - v1.0.0
+902 Estimator - v1.1.0
 ======================
 Builds the first draft of a 902 batch's price quote, in Chris's own pricing
 workbook, from the files EB sends - before anybody has cleaned a part file.
@@ -14,10 +14,25 @@ Pricing a 902 batch today (Chris's sheet, `902 QTDR ASA PRICING_REV-x`):
      macro is one Excel Subtotal call; this app makes the same call)
   3. mark the donuts                                     -> done here, from the
      part's real shape (the Notes-tab rule, confirmed by Chris 2026-12-18)
-  4. read each print for press brake, bends, bevels, material removal, CAD
-     work and extra operations                           -> STILL BY HAND, in
-     the workbook, exactly where it is typed today; the formulas update as
-     they are typed
+  4. read each print for the cut method, press brake, bends, material
+     removal and alerts                                   -> done here (below),
+     every guess flagged; CAD work and extra operations stay by hand (Chris
+     left both empty on all 13,105 lines of 390 batches)
+
+ASA OPERATIONS, bends, material removal, alerts (v1.1.0)
+---------------------------------------------------------
+Parts repeat: in the last 50 batches 3 lines in 4 were parts Chris had
+already priced. So the first source is HIS OWN past pricing sheets - every
+batch folder under 902 QTDR Production Packages keeps one - read-only, the
+newest record of the same DYPN winning (his records agree with each other
+98% on press brake, 94% on the bend count). The cut method comes from the
+material (99% of 13,105 lines; the most common choice in the last 25 batches
+that used it, so a change of machine shows up). A part never priced before
+falls back to EB's raw file: EB marks every bend with POINTs on layer 17
+(dot-peen marks, two or more per bend line), so marks mean PRESS-BRAKE (94%)
+and marks / 2 is a GUESS at the bend count (right about half the time) - those
+lines are flagged "check the print". Backtest, batches 4926-4999 (only older
+batches used): press brake right 97.7%, bend count right 77.3%.
 
 The cut price stays BY WEIGHT, the same formula as Chris's sheet (Scott's call,
 2026-12-18): the workbook's own formulas compute it. This app also computes
@@ -63,7 +78,7 @@ except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from techdeck.core import plugin_sdk as sdk
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PLUGIN_ID = "902_estimator"
 
 # ── prices that live INSIDE the workbook's formulas, not in a cell ──────────
@@ -84,6 +99,18 @@ _DIA_TOL = 0.001        # a 6.000" circle drawn as arcs samples a hair under
 
 PART_LAYER = "111"      # EB draws the part on 111 ...
 UNUSED_LAYER = "215"    # ... and parks stray lines on 215 ('unused')
+BEND_MARK_LAYER = "17"  # ... and marks each bend with POINTs on 17
+
+# ASA OPERATIONS: a cut method, maybe extra steps, then PRESS-BRAKE - joined
+# with " * " by the sheet's multi-select macro. Only PRESS-BRAKE moves money.
+CUT_METHODS = ("PLASMA/SACO", "LASER/PUNCH", "WATER-JET", "PLASMA")
+PRESS_BRAKE = "PRESS-BRAKE"
+OPS_JOIN = " * "
+BATCH_ONLY_ALERTS = ("MISSING PRINTS",)   # about that batch's paperwork
+CUT_RECENT_BATCHES = 25
+HISTORY_CACHE = "902_estimator_past_sheets.json"
+_PRICING_RE = re.compile(r"PRICING", re.IGNORECASE)
+_NOT_ORIGINAL_RE = re.compile(r"reprice|updated|\bv2\b", re.IGNORECASE)
 
 # Where Chris keeps the current revision of the pricing workbook.
 TEMPLATE_DIR = ("Notes", "D902 PRICING_S BENOIT", "CP CURRENT REV")
@@ -105,6 +132,9 @@ H_QTY = "QTY ORDERED"
 H_SF = "TOTAL SF PER DYPN"
 H_GEOMETRY = "GEOMETRY"
 H_OPS = "ASA OPERATIONS"
+H_ALERTS = "ALERTS"
+H_BENDS = "NO OF BENDS & BEVELS"
+H_REMOVAL = "*A MATERIAL REMOVAL"
 H_DONUTS = "DONUTS"
 H_TOTAL = "TOTAL PRICE"
 H_NOTES = "NOTES"
@@ -568,10 +598,32 @@ class Shape:
     holes: int = 0                  # holes + cutouts inside the outline
     loose: int = 0                  # open lines left over (not part of a loop)
     extra: int = 0                  # closed shapes OUTSIDE the outline
+    marks: Optional[int] = None     # bend marks (layer-17 POINTs); None = unread
 
     @property
     def size(self) -> float:
         return max(self.width, self.height)
+
+
+def count_bend_marks(path) -> int:
+    """POINT entities on EB's layer 17 in a raw DXF - the dot-peen marks EB
+    puts on a part to be bent (two or more per bend line, inside the part,
+    never on its edge). Flat parts have none. Read-only; ASCII DXF."""
+    text = Path(sdk.long_path(path)).read_text(errors="replace").splitlines()
+    n, in_ents, kind, layer = 0, False, None, None
+    for i in range(0, len(text) - 1, 2):
+        code, val = text[i].strip(), text[i + 1].strip()
+        if code == "2" and val in ("ENTITIES", "BLOCKS"):
+            in_ents = True
+        elif in_ents and code == "0":
+            if kind == "POINT" and layer == BEND_MARK_LAYER:
+                n += 1
+            kind, layer = val, None
+            if val == "ENDSEC":
+                in_ents, kind = False, None
+        elif in_ents and kind is not None and code == "8":
+            layer = val
+    return n
 
 
 def measure_part(path: Path) -> Shape:
@@ -580,13 +632,15 @@ def measure_part(path: Path) -> Shape:
     try:
         sdk.ensure_local(path)
         parsed = cda._parse(sdk.long_path(path))
+        marks = count_bend_marks(path)
     except Exception as e:
         return Shape("unreadable", f"the part file could not be read ({e})")
     ents = parsed["entities"]
     on_part = [e for e in ents if str(e.get("layer", "")) == PART_LAYER]
-    ents = on_part or [e for e in ents if str(e.get("layer", "")) != UNUSED_LAYER]
+    ents = on_part or [e for e in ents if str(e.get("layer", "")) not in
+                       (UNUSED_LAYER, BEND_MARK_LAYER)]
     if not ents:
-        return Shape("empty", "the part file has no part drawn in it")
+        return Shape("empty", "the part file has no part drawn in it", marks=marks)
     circles, loops, warnings = cda._classify(dict(parsed, entities=ents))
     loose = 0
     for w in warnings:
@@ -596,7 +650,8 @@ def measure_part(path: Path) -> Shape:
     regions = ([(abs(li["area"]), "loop", li) for li in loops]
                + [(math.pi * c["r"] ** 2, "circle", c) for c in circles])
     if not regions:
-        return Shape("open", "the part's outline is not closed", loose=loose)
+        return Shape("open", "the part's outline is not closed", loose=loose,
+                     marks=marks)
     area, kind, big = max(regions, key=lambda r: r[0])
     if kind == "circle":
         w = h = 2.0 * big["r"]
@@ -618,7 +673,7 @@ def measure_part(path: Path) -> Shape:
     return Shape("ok", "", outline_sqin=area * scale ** 2,
                  net_sqin=(area - hole_area) * scale ** 2,
                  width=w * scale, height=h * scale, round=rnd,
-                 holes=len(inside), loose=loose, extra=extra)
+                 holes=len(inside), loose=loose, extra=extra, marks=marks)
 
 
 def donut_check(shape: Optional[Shape], qty) -> Tuple[bool, str]:
@@ -689,6 +744,204 @@ def index_part_files(batch_root: Path, cancel_event=None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
+# Chris's past pricing sheets (what he decided for each part, read-only)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def cut_method(ops) -> str:
+    """The cut method in an ASA OPERATIONS cell ('' if none) - the first one
+    written, the longer name winning a tie (PLASMA/SACO over PLASMA). Chris's
+    cells are sometimes missing a delimiter ('LASER/PUNCHPRESS-BRAKE')."""
+    s = str(ops or "").upper()
+    best = None
+    for m in CUT_METHODS:
+        i = s.find(m)
+        if i >= 0 and (best is None or i < best[0]
+                       or (i == best[0] and len(m) > len(best[1]))):
+            best = (i, m)
+    return best[1] if best else ""
+
+
+def extra_ops(ops) -> List[str]:
+    """The steps in an ASA OPERATIONS cell that are neither the cut method
+    nor the press brake (they ride along unchanged)."""
+    out = []
+    for tok in str(ops or "").upper().split("*"):
+        tok = tok.strip()
+        if tok and PRESS_BRAKE not in tok and tok not in CUT_METHODS:
+            out.append(tok)
+    return out
+
+
+def _mat_key(v) -> str:
+    """A material code as one key whether a sheet stored it as text or number."""
+    n = _num(v) if not isinstance(v, str) else None
+    if n is not None and n == int(n):
+        return str(int(n))
+    return str(v or "").strip().upper()
+
+
+@dataclass
+class PastPart:
+    batch: str
+    ops: str
+    bends: float
+    removal: float
+    alerts: str
+
+    @property
+    def formed(self) -> bool:
+        return PRESS_BRAKE in self.ops.upper()
+
+
+@dataclass
+class History:
+    parts: Dict[str, PastPart] = field(default_factory=dict)   # DYPN -> newest
+    cut_by_material: Dict[str, str] = field(default_factory=dict)
+    sheets: int = 0
+
+
+def past_sheet_files(root: Path, exclude_batch: str = "", cancel_event=None
+                     ) -> List[Tuple[int, Path, os.stat_result]]:
+    """(batch number, Chris's ORIGINAL pricing workbook, its stat) for every
+    batch folder under `root` - the earliest '... PRICING ....xlsm' that is not
+    a REPRICE / UPDATED / v2 (a REPRICE is the after-production correction,
+    not what was quoted). The batch being priced is left out."""
+    out = []
+    try:
+        entries = list(os.scandir(sdk.long_path(root)))
+    except OSError:
+        return out
+    for i, entry in enumerate(entries):
+        if cancel_event is not None and i % 32 == 0:
+            sdk.raise_if_cancelled(cancel_event)
+        m = re.match(r"^(\d{4,5})\b", entry.name)
+        if not m or m.group(1) == str(exclude_batch) or not sdk.is_dir(entry.path):
+            continue
+        cands = []
+        for f in sdk.files_in(Path(_display(entry.path)), ".xlsm"):
+            if (_PRICING_RE.search(f.name) and not _NOT_ORIGINAL_RE.search(f.name)
+                    and not f.name.startswith("~$")):
+                try:
+                    cands.append((os.stat(sdk.long_path(f)), f))
+                except OSError:
+                    pass
+        if cands:
+            st, f = min(cands, key=lambda c: c[0].st_mtime)
+            out.append((int(m.group(1)), f, st))
+    return out
+
+
+def read_past_sheet(path: Path) -> List[list]:
+    """[[DYPN, ASA OPERATIONS, bends, material removal, alerts, material], ...]
+    from one of Chris's filled pricing workbooks (header names, any revision)."""
+    wb = sdk.load_workbook_resilient(path, read_only=True, data_only=True)
+    try:
+        names = [n for n in sdk.visible_sheetnames(wb)
+                 if re.match(r"^PO[-_ ]*\d*$", n.strip(), re.IGNORECASE)]
+        if not names:
+            return []
+        rows = list(wb[names[0]].iter_rows(min_row=1, max_row=3000, max_col=60,
+                                           values_only=True))
+    finally:
+        wb.close()
+    hr, cols = _header_row(rows[:12], (H_DYPN, H_OPS))
+    if hr is None:
+        return []
+
+    def get(row, h):
+        c = cols.get(h)
+        return row[c - 1] if c is not None and c - 1 < len(row) else None
+
+    out = []
+    for row in rows[hr:]:
+        d, ops = get(row, H_DYPN), get(row, H_OPS)
+        d = str(d or "").strip().upper()
+        if not re.match(r"^[A-Z]\d", d) or not str(ops or "").strip():
+            continue                     # subtotal rows, blanks, unpriced lines
+        mat = get(row, H_MATERIAL)
+        out.append([d, str(ops).strip(), _num(get(row, H_BENDS)) or 0.0,
+                    _num(get(row, H_REMOVAL)) or 0.0,
+                    str(get(row, H_ALERTS) or "").strip(),
+                    mat if isinstance(mat, (int, float, str)) else None])
+    return out
+
+
+def history_cache_path() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    return Path(base) / "TechDeck" / HISTORY_CACHE
+
+
+def read_history(root: Optional[Path], exclude_batch: str, log, cancel_event=None,
+                 cache_path: Optional[Path] = None) -> History:
+    """Everything Chris decided in his past pricing sheets. A sheet already
+    read (same size and save time) comes from the cache, so only new or
+    re-saved sheets are opened - about 0.1 s each, ~40 s the first time."""
+    import json
+    if root is None:
+        return History()
+    files = past_sheet_files(root, exclude_batch, cancel_event)
+    cache: Dict[str, Any] = {}
+    if cache_path is not None and sdk.is_file(cache_path):
+        try:
+            with open(sdk.long_path(cache_path), "r", encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+            if data.get("version") == 1:
+                cache = data.get("sheets") or {}
+        except (OSError, ValueError, AttributeError):
+            cache = {}
+    fresh: Dict[str, Any] = {}
+    n_read = n_bad = 0
+    for k, (bnum, f, st) in enumerate(sorted(files, key=lambda x: x[0])):
+        if cancel_event is not None:
+            sdk.raise_if_cancelled(cancel_event)
+        key, sig = str(f), [st.st_mtime, st.st_size]
+        hit = cache.get(key)
+        if isinstance(hit, dict) and hit.get("sig") == sig:
+            recs = hit.get("recs") or []
+        else:
+            try:
+                recs = read_past_sheet(f)
+            except Exception:            # locked, damaged: that sheet is skipped
+                n_bad += 1
+                continue
+            n_read += 1
+            if n_read % 50 == 0:
+                log(f"  ... {n_read} past pricing sheets read")
+        fresh[key] = {"sig": sig, "batch": bnum, "recs": recs}
+    if cache_path is not None and (n_read or len(fresh) != len(cache)):
+        try:
+            sdk.ensure_dir(cache_path.parent)
+            tmp = cache_path.with_suffix(".tmp")
+            with open(sdk.long_path(tmp), "w", encoding="utf-8") as fh:
+                json.dump({"version": 1, "sheets": fresh}, fh)
+            os.replace(sdk.long_path(tmp), sdk.long_path(cache_path))
+        except OSError as e:
+            log(f"  (could not save the past-sheet cache: {e})")
+    if n_bad:
+        log(f"  {n_bad} past pricing sheet(s) could not be opened and were skipped")
+
+    h = History(sheets=len(fresh))
+    by_mat: Dict[str, List[Tuple[int, str]]] = {}
+    for entry in sorted(fresh.values(), key=lambda e: e["batch"]):
+        for d, ops, bends, removal, alerts, mat in entry["recs"]:
+            h.parts[d] = PastPart(str(entry["batch"]), ops, bends or 0.0,
+                                  removal or 0.0, alerts or "")
+            c = cut_method(ops)
+            if c:
+                by_mat.setdefault(_mat_key(mat), []).append((entry["batch"], c))
+    for m, used in by_mat.items():
+        recent = set(sorted({b for b, _ in used})[-CUT_RECENT_BATCHES:])
+        count: Dict[str, int] = {}
+        last: Dict[str, int] = {}
+        for b, c in used:
+            last[c] = b
+            if b in recent:
+                count[c] = count.get(c, 0) + 1
+        h.cut_by_material[m] = max(count, key=lambda c: (count[c], last[c]))
+    return h
+
+
+# ═════════════════════════════════════════════════════════════════════════════
 # One PO line
 # ═════════════════════════════════════════════════════════════════════════════
 
@@ -709,6 +962,12 @@ class Line:
     donut_why: str = ""
     weight: Optional[float] = None
     cut: Optional[float] = None
+    ops: str = ""                   # ASA OPERATIONS as written
+    bends: float = 0.0              # NO OF BENDS & BEVELS
+    removal: float = 0.0            # *A MATERIAL REMOVAL
+    alerts: str = ""
+    ops_from: str = ""              # 'batch 4081' | 'part file' | ''
+    total: Optional[float] = None   # TOTAL PRICE, every input included
     flags: List[str] = field(default_factory=list)
 
     @property
@@ -765,10 +1024,47 @@ def attach_files(lines: List[Line], files: Dict[str, List[Path]]) -> None:
             ln.part_file = ln.files[0]           # the best copy is picked in assess()
 
 
+def plan_operations(ln: Line, history: History) -> None:
+    """ASA OPERATIONS, bends, material removal and alerts for one line: Chris's
+    newest record of the same part first, else EB's bend marks (a guess,
+    flagged), else nothing (flagged). The cut method comes from the material."""
+    past = history.parts.get(ln.dypn)
+    cut = history.cut_by_material.get(_mat_key(ln.material)) or (
+        cut_method(past.ops) if past else "")
+    marks = ln.shape.marks if ln.shape is not None else None
+    extras: List[str] = []
+    if past is not None:
+        formed = past.formed
+        ln.bends = past.bends if formed else 0.0
+        ln.removal = past.removal
+        ln.alerts = OPS_JOIN.join(
+            a.strip() for a in past.alerts.split("*")
+            if a.strip() and a.strip().upper() not in BATCH_ONLY_ALERTS)
+        extras = extra_ops(past.ops)
+        ln.ops_from = f"batch {past.batch}"
+    elif marks is not None:
+        formed = marks > 0
+        ln.bends = float(max(1, round(marks / 2))) if formed else 0.0
+        ln.ops_from = "part file"
+        if formed:
+            ln.flags.append(f"new part: {ln.bends:g} bend(s) guessed from {marks} "
+                            "bend mark(s) in the part file - check the print")
+    else:
+        formed = False
+        ln.flags.append("new part and no part file read - press brake and bends "
+                        "unknown, check the print")
+    if not cut and history.sheets:
+        ln.flags.append(f"no cut method on record for material {ln.material} - "
+                        "pick one in ASA OPERATIONS")
+    ln.ops = OPS_JOIN.join(([cut] if cut else []) + extras
+                           + ([PRESS_BRAKE] if formed else []))
+
+
 def assess(lines: List[Line], rules: PriceRules, cancel_event=None,
-           progress=None) -> None:
-    """Measure every line's part, apply the donut rule, price the cut, and
-    write down anything a person must look at."""
+           progress=None, history: Optional[History] = None) -> None:
+    """Measure every line's part, apply the donut rule, fill in the operations
+    (when Chris's past sheets were read), price the line, and write down
+    anything a person must look at."""
     cache: Dict[str, Shape] = {}
     for i, ln in enumerate(lines):
         if cancel_event is not None:
@@ -796,6 +1092,8 @@ def assess(lines: List[Line], rules: PriceRules, cancel_event=None,
                 if best.extra:
                     ln.flags.append(f"{best.extra} extra shape(s) outside the part "
                                     "outline")
+        if history is not None:
+            plan_operations(ln, history)
         ln.donut, ln.donut_why = donut_check(ln.shape, ln.qty)
         sf_note = sf_check(ln.shape, ln.sf, ln.qty)
         if rules.material(ln.material) is None:
@@ -810,6 +1108,8 @@ def assess(lines: List[Line], rules: PriceRules, cancel_event=None,
                                 f"{rules.top_lb:g} lb top weight band - the sheet "
                                 "prices its cut at $0")
             ln.cut = cut_price(rules, ln.material, ln.sf, ln.qty, ln.donut_qty)
+            ln.total = line_total(rules, ln.material, ln.sf, ln.qty, ln.donut_qty,
+                                  ln.ops, ln.bends, ln.removal)
         # EB's sq ft looks wrong: say so when it MOVES THE PRICE (a too-big
         # number that lands in the same weight band changes nothing), or when
         # there is no price to compare (material not in the table) - a part
@@ -855,6 +1155,13 @@ def _xl(v):
     return v
 
 
+def _whole(v):
+    """A count as Excel should get it: 2, not 2.0; nothing for zero."""
+    if not v:
+        return None
+    return int(v) if float(v) == int(v) else float(v)
+
+
 def _is_xl_error(v) -> bool:
     return isinstance(v, int) and v <= -2146826000
 
@@ -879,8 +1186,9 @@ def _extend_rows(wb, po, tpl: Template, n: int, log) -> None:
 
 CHECK_HEADERS = ["HULL", "ORDER#", "DYPN", "QTY", "MATERIAL", "THK (in)",
                  "EB SQ FT", "MEASURED SQ FT", "OUTLINE (in)", "LB / PIECE",
-                 "CUT PRICE", "ROUND", "HOLES", "DONUT", "EB PLNR CODE",
-                 "PART FILE", "CHECK"]
+                 "CUT PRICE", "ASA OPERATIONS", "BENDS", "BEND MARKS",
+                 "OPERATIONS FROM", "LINE TOTAL", "ROUND", "HOLES", "DONUT",
+                 "EB PLNR CODE", "PART FILE", "CHECK"]
 
 
 def check_rows(lines: List[Line], rules: PriceRules) -> List[List[Any]]:
@@ -896,6 +1204,10 @@ def check_rows(lines: List[Line], rules: PriceRules) -> List[List[Any]]:
             f"{s.width:.2f} x {s.height:.2f}" if s else None,
             round(ln.weight, 2) if ln.weight is not None else None,
             round(ln.cut, 2) if ln.cut is not None else None,
+            ln.ops or None, ln.bends or None,
+            ln.shape.marks if ln.shape is not None else None,
+            ln.ops_from or None,
+            round(ln.total, 2) if ln.total is not None else None,
             ("Y" if s.round else "N") if s else None,
             s.holes if s else None, donut, ln.plnr,
             ln.part_file.name if ln.part_file else None,
@@ -944,6 +1256,16 @@ def write_workbook(tpl: Template, work: Path, batch: str, plan: List[int],
                       for ln in lines)
         po.Range(po.Cells(first, tpl.paste_first),
                  po.Cells(first + n - 1, tpl.paste_last)).Value = block
+
+        # The hand-typed columns, one block write each (None leaves a cell empty).
+        for h, get in ((H_OPS, lambda ln: _xl(ln.ops) if ln.ops else None),
+                       (H_BENDS, lambda ln: _whole(ln.bends)),
+                       (H_REMOVAL, lambda ln: _whole(ln.removal)),
+                       (H_ALERTS, lambda ln: _xl(ln.alerts) if ln.alerts else None)):
+            c = tpl.cols.get(h)
+            if c and any(get(ln) is not None for ln in lines):
+                po.Range(po.Cells(first, c), po.Cells(first + n - 1, c)).Value = \
+                    tuple((get(ln),) for ln in lines)
 
         c_don, c_dypn = tpl.cols[H_DONUTS], tpl.cols[H_DYPN]
         c_notes = tpl.cols.get(H_NOTES)
@@ -1096,6 +1418,16 @@ def run(params: dict, progress_callback, cancel_event) -> None:
                 "EB's PPN Quantity is left out of the paste.")
         progress_callback(10)
 
+        log("Reading Chris's past pricing sheets (what he decided for each part)...")
+        history = read_history(sdk.resolve_under_pilot_program(PACKAGES_DIR), batch,
+                               log, cancel_event, history_cache_path())
+        if history.sheets:
+            log(f"  {history.sheets} past sheets, {len(history.parts)} parts on record")
+        else:
+            log("  WARNING: no past pricing sheets found - press brake and bends "
+                "come from the part files only.")
+        progress_callback(15)
+
         lines = build_lines(eb)
         files, folders = index_part_files(batch_root, cancel_event)
         if not folders:
@@ -1109,7 +1441,8 @@ def run(params: dict, progress_callback, cancel_event) -> None:
         attach_files(lines, files)
         log("Measuring each part...")
         assess(lines, tpl.rules, cancel_event,
-               progress=lambda f: progress_callback(10 + int(60 * f)))
+               progress=lambda f: progress_callback(15 + int(55 * f)),
+               history=history)
 
         log("Filling the pricing workbook in Excel...")
         grand = write_workbook(tpl, work, batch, plan, lines, log)
@@ -1122,7 +1455,7 @@ def run(params: dict, progress_callback, cancel_event) -> None:
     # ── tell the person what they got ──
     donuts = [ln for ln in lines if ln.donut]
     flagged = [ln for ln in lines if ln.flags]
-    priced = [ln.cut for ln in lines if ln.cut is not None]
+    priced = [ln.total for ln in lines if ln.total is not None]
     expected = sum(priced)
     hulls = sorted({ln.hull for ln in lines})
     total_ok = (isinstance(grand, (int, float)) and not _is_xl_error(grand)
@@ -1131,25 +1464,31 @@ def run(params: dict, progress_callback, cancel_event) -> None:
     body = [f"Batch {batch} - {len(lines)} lines in {len(hulls)} hull group(s)",
             f"Pricing template: {template.name}", ""]
     if isinstance(grand, (int, float)) and not _is_xl_error(grand):
-        body.append(f"Starting total: {_money(float(grand))}  (cutting only - "
-                    "no forming, bends or extra operations yet; no coefficient)")
+        body.append(f"Starting total: {_money(float(grand))}  (cutting + forming; "
+                    "no CAD work or extra operations yet; no coefficient)")
     else:
         body.append("Starting total: the sheet shows an ERROR - a line below has "
                     "a material the price table does not know.")
     body.append(f"Donuts: {len(donuts)} line(s), "
                 f"{sum(_num(ln.qty) or 0 for ln in donuts):g} piece(s) at "
                 f"{_money(DONUT_PRICE)}")
+    formed = [ln for ln in lines if PRESS_BRAKE in ln.ops]
+    known = sum(1 for ln in lines if ln.ops_from.startswith("batch"))
+    body.append(f"Press brake: {len(formed)} line(s), "
+                f"{sum((_num(ln.qty) or 0) * ln.bends for ln in formed):g} bend(s) in all")
+    body.append(f"Operations: {known} of {len(lines)} line(s) copied from Chris's "
+                "past sheets for the same part; the rest from the part files")
     body.append(f"Needs a look: {len(flagged)} line(s) (yellow in the workbook)")
     for ln in flagged[:40]:
         body.append(f"  {ln.dypn}: {'; '.join(ln.flags)}")
     if len(flagged) > 40:
         body.append(f"  ... and {len(flagged) - 40} more on the '{CHECK_SHEET}' tab")
-    body += ["", "Next: open the workbook and, line by line from the prints, fill in "
-             "ASA OPERATIONS (PRESS-BRAKE adds forming), NO OF BENDS & BEVELS, "
-             "*A MATERIAL REMOVAL, *CAD MODIFICATION and ADDITIONAL OPERATIONS. "
-             "The totals update as you type.",
-             f"The '{CHECK_SHEET}' tab lists each part's measured size, weight and "
-             "why it is or is not a donut.", "", f"Saved: {dest}"]
+    body += ["", "Next: open the workbook, check the yellow lines against the prints "
+             "(a new part's bend count is a guess), and add any CAD MODIFICATION "
+             "or ADDITIONAL OPERATIONS. The totals update as you type.",
+             f"The '{CHECK_SHEET}' tab lists each part's measured size, weight, "
+             "bend marks, where its operations came from, and why it is or is not "
+             "a donut.", "", f"Saved: {dest}"]
 
     for line in body:
         log(line)

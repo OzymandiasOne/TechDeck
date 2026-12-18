@@ -410,3 +410,135 @@ def test_a_wrong_sq_ft_is_flagged_even_with_no_price(est, rules, tmp_path):
     est.assess(lines, rules)
     assert any("EB lists 1126 sq ft" in f for f in lines[0].flags)
     assert any("not in the price table" in f for f in lines[0].flags)
+
+
+# ── ASA OPERATIONS, bends, removal, alerts (v1.1.0) ──────────────────────────
+
+def _point(x, y, layer="17"):
+    return f"  0\nPOINT\n  8\n{layer}\n 10\n{x}\n 20\n{y}\n 30\n0.0\n"
+
+
+def test_bend_marks_are_the_layer_17_points(est, tmp_path):
+    bent = _put(tmp_path, "R1-1.dxf", _dxf(_square(10), _point(0.25, 5), _point(9.75, 5),
+                                           _point(0.25, 7), _point(9.75, 7),
+                                           _point(5, 5, layer="12")))
+    flat = _put(tmp_path, "R1-2.dxf", _dxf(_square(10)))
+    assert est.count_bend_marks(bent) == 4
+    s = est.measure_part(bent)
+    assert s.status == "ok" and s.marks == 4 and s.width == pytest.approx(10)
+    assert est.measure_part(flat).marks == 0
+    assert est.measure_part(tmp_path / "missing.dxf").marks is None
+
+
+def test_cut_method_and_the_steps_that_ride_along(est):
+    assert est.cut_method("LASER/PUNCH * PRESS-BRAKE") == "LASER/PUNCH"
+    assert est.cut_method("LASER/PUNCHPRESS-BRAKE") == "LASER/PUNCH"   # no delimiter
+    assert est.cut_method("PLASMA/SACO") == "PLASMA/SACO"
+    assert est.cut_method("PRESS-BRAKE") == ""
+    assert est.extra_ops("WATER-JET * MARKING/ETCHING * PRESS-BRAKE") == ["MARKING/ETCHING"]
+    assert est._mat_key(218001123) == est._mat_key("218001123") == "218001123"
+    assert est._mat_key(" eb218001123") == "EB218001123"
+
+
+PAST_HEADER = ["HULL", "ORDER#", "DYPN", "SOURCE MATERIAL", "QTY \nORDERED",
+               "ASA OPERATIONS", "ALERTS", "NO OF BENDS &\nBEVELS",
+               "*A   MATERIAL REMOVAL", "TOTAL PRICE"]
+
+
+def _past_sheet(folder, name, rows):
+    """One of Chris's filled pricing workbooks: (dypn, mat, ops, alerts, bends, removal)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "PO-" + folder.name[:4]
+    ws.append(["[B4001] - label"])
+    ws.append(PAST_HEADER)
+    for d, mat, ops, alerts, bends, removal in rows:
+        ws.append(["BJ", "BJB1", d, mat, 1, ops, alerts, bends, removal, 100])
+    ws.append(["BJ Total", None, None, None, 1, None, None, None, None, 100])
+    p = folder / name
+    wb.save(p)
+    return p
+
+
+def test_past_sheets_newest_record_wins_and_is_cached(est, tmp_path, monkeypatch):
+    root = tmp_path / "902 QTDR Production Packages"
+    _past_sheet(root / "4001 902 OFFLOAD", "4001 - 902 QTDR ASA PRICING_REV-E - CP.xlsm",
+                [("R1-1", "EB218001123", "LASER/PUNCH * PRESS-BRAKE", "", 2, 0),
+                 ("R1-2", 218114006, "WATER-JET", "MISSING PRINTS * FLAT PART", None, None)])
+    _past_sheet(root / "4002 902 OFFLOAD", "4002 - 902 QTDR ASA PRICING_REV-E - CP.xlsm",
+                [("R1-1", "EB218001123", "LASER/PUNCH * PRESS-BRAKE", "BEVEL", 4, 1)])
+    # A REPRICE is the after-production correction: never learned from.
+    _past_sheet(root / "4002 902 OFFLOAD", "4002 PRICING_REV-E CP REPRICE.xlsm",
+                [("R1-1", "EB218001123", "LASER/PUNCH", "", 0, 0)])
+    # The batch being priced is left out, even when it already has a sheet.
+    _past_sheet(root / "4003 902 OFFLOAD", "4003 - PRICING_REV-E.xlsm",
+                [("R1-9", "EB218001123", "LASER/PUNCH * PRESS-BRAKE", "", 9, 0)])
+    cache = tmp_path / "cache.json"
+    h = est.read_history(root, "4003", print, cache_path=cache)
+    assert h.sheets == 2 and "R1-9" not in h.parts
+    r = h.parts["R1-1"]
+    assert (r.batch, r.formed, r.bends, r.removal, r.alerts) == ("4002", True, 4, 1, "BEVEL")
+    assert h.cut_by_material == {"EB218001123": "LASER/PUNCH", "218114006": "WATER-JET"}
+    # Second run: nothing re-opened, same answer from the cache.
+    monkeypatch.setattr(est, "read_past_sheet", lambda p: 1 / 0)
+    again = est.read_history(root, "4003", print, cache_path=cache)
+    assert again.parts["R1-1"].bends == 4 and again.sheets == 2
+
+
+def test_the_cut_method_follows_the_material_s_recent_batches(est, tmp_path):
+    root = tmp_path / "pkgs"
+    for b in range(4001, 4001 + est.CUT_RECENT_BATCHES + 3):
+        ops = "LASER/PUNCH" if b < 4004 else "WATER-JET"      # the shop switched
+        _past_sheet(root / f"{b} x", f"{b} PRICING.xlsm", [(f"R{b}-1", "M1", ops, "", 0, 0)])
+    assert est.read_history(root, "", print).cut_by_material["M1"] == "WATER-JET"
+
+
+def _ops_line(est, dypn="R1-1", mat="EB218001123", marks=None, qty=2):
+    ln = est.Line(eb=[], order="BJB1", dypn=dypn, qty=qty, sf=1, material=mat,
+                  geometry="", plnr="")
+    if marks is not None:
+        ln.shape = est.Shape(status="ok", width=10, height=10, marks=marks)
+    return ln
+
+
+def test_operations_come_from_the_past_then_the_part_file(est):
+    h = est.History(parts={"R1-1": est.PastPart("4002", "LASER/PUNCHPRESS-BRAKE * KIT",
+                                                3, 1, "MISSING PRINTS * BEVEL")},
+                    cut_by_material={"EB218001123": "WATER-JET"}, sheets=2)
+    known = _ops_line(est, marks=0)            # Chris's record beats the file
+    est.plan_operations(known, h)
+    assert known.ops == "WATER-JET * KIT * PRESS-BRAKE"
+    assert (known.bends, known.removal, known.alerts) == (3, 1, "BEVEL")
+    assert known.ops_from == "batch 4002" and not known.flags
+
+    new_bent = _ops_line(est, dypn="R9-9", marks=6)
+    est.plan_operations(new_bent, h)
+    assert new_bent.ops == "WATER-JET * PRESS-BRAKE" and new_bent.bends == 3
+    assert "guessed from 6 bend mark" in new_bent.flags[0]
+
+    new_flat = _ops_line(est, dypn="R9-8", marks=0)
+    est.plan_operations(new_flat, h)
+    assert new_flat.ops == "WATER-JET" and new_flat.bends == 0 and not new_flat.flags
+
+    no_file = _ops_line(est, dypn="R9-7")
+    est.plan_operations(no_file, h)
+    assert no_file.ops == "WATER-JET" and "unknown" in no_file.flags[0]
+
+    odd = _ops_line(est, dypn="R9-6", mat="NEWMAT", marks=0)
+    est.plan_operations(odd, h)
+    assert odd.ops == "" and "no cut method on record" in odd.flags[0]
+
+
+def test_assess_prices_the_forming_it_filled_in(est, rules, tmp_path):
+    bent = _put(tmp_path, "R1-1.dxf", _dxf(_square(12), _point(1, 6), _point(11, 6)))
+    eb = est.read_eb_list(_eb_book(tmp_path, [_eb_row("BJB1", "R1-1", qty=2, sf=2)]),
+                          print, est._prep()._PART_RE)
+    lines = est.build_lines(eb)
+    est.attach_files(lines, {"R1-1": [bent]})
+    est.assess(lines, rules, history=est.History(
+        cut_by_material={"EB218001123": "LASER/PUNCH"}, sheets=1))
+    ln = lines[0]
+    assert ln.ops == "LASER/PUNCH * PRESS-BRAKE" and ln.bends == 1
+    # cut 2 x $89, + 1 bend x $25 x 2 pieces, + $35 x 2 formed
+    assert ln.total == 2 * 89 + 25 * 1 * 2 + 35 * 2
