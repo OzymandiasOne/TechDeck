@@ -152,6 +152,27 @@ def test_an_unreadable_organizer_falls_back_and_says_so(lst922, tmp_path):
     assert dmap["H5222366-H27-2"] == ("FK389013", TUBE_STD)
 
 
+def test_an_organizer_with_no_rows_yet_falls_back(lst922, tmp_path):
+    """Code review, 0.8.14: headers but nothing pasted reads fine and gives
+    no rows; it must not stand in for a full QF-QU-09."""
+    bp, doc = _batch(tmp_path)
+    rows = [("FK389013", "H5222366-H27-2", TUBE_STD)]
+    _organizer(doc, [])
+    _qf_qu(doc, rows)
+    seen = []
+    path, dmap, _ = lst922._read_batch_po(bp, "489", seen.append)
+    assert path.name == "PO H489 QF-QU-09 REV C.xlsx"
+    assert any("has no PO rows yet" in s for s in seen)
+    assert dmap["H5222366-H27-2"] == ("FK389013", TUBE_STD)
+
+
+def test_only_empty_po_workbooks_is_a_plain_stop(lst922, tmp_path):
+    bp, doc = _batch(tmp_path)
+    _organizer(doc, [])
+    with pytest.raises(sdk.UserFacingError):
+        lst922._read_batch_po(bp, "489", _quiet)
+
+
 def test_no_po_workbook_is_a_plain_stop(lst922, tmp_path):
     bp, _doc = _batch(tmp_path)
     with pytest.raises(sdk.UserFacingError):

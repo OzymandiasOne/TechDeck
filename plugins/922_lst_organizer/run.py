@@ -337,6 +337,13 @@ def _read_batch_po(batch_path: Path, batch_no: str, log, cancel_event=None):
         except Exception as e:
             log(f"  WARNING: could not read {cand.name} - {e}")
             continue
+        # An organizer whose PO Info Drop has its headers but nothing pasted
+        # yet reads fine and gives NO rows: used, it sends every .lst to Needs
+        # Review and reports nothing missing. Same rule as FormingFinder's
+        # _PoSources: a workbook with no rows is skipped (code review, 0.8.14).
+        if not dypn_map:
+            log(f"  {cand.name} has no PO rows yet - trying the next one")
+            continue
         if not _is_organizer(cand):
             log("  NOTE: this is not the Pallet & Rod Organizer, so parts "
                 "added after the quote may be missing from it.")
@@ -349,9 +356,10 @@ def _read_batch_po(batch_path: Path, batch_no: str, log, cancel_event=None):
             "Documentation', then run this again.")
     raise sdk.UserFacingError(
         f"Found {tried} PO workbook(s) for batch {batch_no}, but none of them "
-        "would read.",
+        "would read or had any PO rows.",
         "The console says why for each one. Check its PO Info Drop (or PO) "
-        "sheet still has its ORDER / DYPN / SOURCE MATERIAL headers.")
+        "sheet still has its ORDER / DYPN / SOURCE MATERIAL headers, and that "
+        "the PO rows have been pasted in.")
 
 
 # ── resolution ──────────────────────────────────────────────────────────────
