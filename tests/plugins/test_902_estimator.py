@@ -368,3 +368,45 @@ def test_template_auto_pick_highest_rev_and_skips_archive(est, tmp_path, monkeyp
     os.utime(e, (old, old))                  # older file, higher revision
     monkeypatch.setattr(est.sdk, "resolve_under_pilot_program", lambda *a: base)
     assert est.find_template("", print) == e
+
+
+# ── EB's sq ft vs the part as drawn ──────────────────────────────────────────
+
+def test_eb_sq_ft_that_cannot_be_right_is_flagged(est):
+    part = est.Shape(status="ok", width=16.1, height=8.6)       # 0.96 sq ft box
+    assert est.sf_check(part, 1, 1) == ""                       # box rounded up
+    assert est.sf_check(part, 4, 2) == ""                       # 2 each: allowed
+    assert "874" in est.sf_check(part, 874, 2)                  # batch 4033: sq in?
+    big = est.Shape(status="ok", width=20.0, height=12.0)        # 1.67 sq ft box
+    assert est.sf_check(big, 1, 1) == ""      # listed LOW: EB's own measure, silent
+    assert est.sf_check(big, 2, 1) == ""
+    assert est.sf_check(est.Shape(status="open"), 874, 1) == ""  # unmeasured: silent
+    assert est.sf_check(part, None, 1) == ""
+
+
+def test_a_wrong_sq_ft_is_flagged_only_when_it_moves_the_price(est, rules, tmp_path):
+    plate = _put(tmp_path, "R1-1.dxf", _dxf(_square(12)))           # exactly 1 sq ft
+    rows = [_eb_row("BJB1", "R1-1", sf=15), _eb_row("BJB2", "R1-1", sf=1.5)]
+    eb = est.read_eb_list(_eb_book(tmp_path, rows), print, est._prep()._PART_RE)
+    lines = est.build_lines(eb)
+    est.attach_files(lines, {"R1-1": [plate]})
+    est.assess(lines, rules)
+    wrong, harmless = lines
+    # 15 sq ft = 153 lb -> $102; the real 1 sq ft -> $89: flagged, with the money.
+    assert any("EB lists 15 sq ft" in f and "$89, not $102" in f for f in wrong.flags)
+    # 1.5 sq ft is over the 1 sq ft box but inside 2x, and $89 either way: silent.
+    assert not harmless.flags
+
+
+def test_a_wrong_sq_ft_is_flagged_even_with_no_price(est, rules, tmp_path):
+    # Batch 4108: 1,126 sq ft listed for a 3.9 sq ft part, in a material the
+    # template's table did not know - no price to compare, still flagged.
+    plate = _put(tmp_path, "R1-1.dxf", _dxf(_square(12)))
+    eb = est.read_eb_list(_eb_book(tmp_path, [_eb_row("BJB1", "R1-1", sf=1126,
+                                                      mat="NEWMAT")]),
+                          print, est._prep()._PART_RE)
+    lines = est.build_lines(eb)
+    est.attach_files(lines, {"R1-1": [plate]})
+    est.assess(lines, rules)
+    assert any("EB lists 1126 sq ft" in f for f in lines[0].flags)
+    assert any("not in the price table" in f for f in lines[0].flags)

@@ -637,6 +637,36 @@ def donut_check(shape: Optional[Shape], qty) -> Tuple[bool, str]:
     return True, ""
 
 
+def sf_check(shape: Optional[Shape], sf, qty) -> str:
+    """A note when EB's listed sq ft cannot be right for the part as drawn,
+    else "". The weight - and so the price band - comes from EB's number
+    (Scott: same formula as today), so a wrong one prices the line wrong.
+
+    EB lists each piece's outline box rounded UP to whole sq ft (35 of 39 in
+    batch 5002). Flagged: more than double the rounded-up box - batch 4033
+    listed 874 sq ft for a 16 x 9 inch part (square inches, it seems), and
+    those are the lines Chris re-types by hand. NOT flagged: EB listing LESS
+    than the box (26.5 x 7.3 in listed as 1 sq ft). That is EB's own way of
+    measuring on ~4% of lines, Chris prices it as listed, and flagging it
+    buried the real mistakes (2026-12-18 bench, 76 batches). The person
+    decides; nothing is changed."""
+    if shape is None or shape.status != "ok":
+        return ""
+    q, listed = _num(qty), _num(sf)
+    if not q or listed is None:
+        return ""
+    box = shape.width * shape.height / 144.0
+    if box <= 0:
+        return ""
+    each = listed / q
+    up = math.ceil(box - 1e-9)
+    if each > max(2 * up, up + 1):
+        return (f"EB lists {listed:g} sq ft, but the part's outline box is "
+                f"{box * q:.2f} sq ft ({shape.width:.1f} x {shape.height:.1f} in"
+                f"{f' x {q:g}' if q != 1 else ''}) - check the SF before pricing")
+    return ""
+
+
 def index_part_files(batch_root: Path, cancel_event=None
                      ) -> Tuple[Dict[str, List[Path]], List[Path]]:
     """({file DYPN: [raw DXFs]}, the IGES FILES folders) - EB's RAW files only.
@@ -767,6 +797,7 @@ def assess(lines: List[Line], rules: PriceRules, cancel_event=None,
                     ln.flags.append(f"{best.extra} extra shape(s) outside the part "
                                     "outline")
         ln.donut, ln.donut_why = donut_check(ln.shape, ln.qty)
+        sf_note = sf_check(ln.shape, ln.sf, ln.qty)
         if rules.material(ln.material) is None:
             ln.flags.append(f"material {ln.material} is not in the price table "
                             "('active table') - the sheet shows #N/A")
@@ -779,6 +810,20 @@ def assess(lines: List[Line], rules: PriceRules, cancel_event=None,
                                 f"{rules.top_lb:g} lb top weight band - the sheet "
                                 "prices its cut at $0")
             ln.cut = cut_price(rules, ln.material, ln.sf, ln.qty, ln.donut_qty)
+        # EB's sq ft looks wrong: say so when it MOVES THE PRICE (a too-big
+        # number that lands in the same weight band changes nothing), or when
+        # there is no price to compare (material not in the table) - a part
+        # listed at 1,126 sq ft that measures 3.9 is wrong either way.
+        if sf_note:
+            if ln.cut is None:
+                ln.flags.append(sf_note)
+            else:
+                q = _num(ln.qty) or 0.0
+                box_sf = math.ceil(ln.shape.width * ln.shape.height / 144.0 - 1e-9) * q
+                alt = cut_price(rules, ln.material, box_sf, ln.qty, ln.donut_qty)
+                if alt is not None and abs(alt - ln.cut) >= 0.01:
+                    ln.flags.append(f"{sf_note}; at {box_sf:g} sq ft the cut would be "
+                                    f"${alt:,.0f}, not ${ln.cut:,.0f}")
         if progress is not None:
             progress((i + 1) / max(1, len(lines)))
 
