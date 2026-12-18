@@ -58,6 +58,7 @@ _DEG_WORD_RE = re.compile(r'\d+\s*°')
 _NUMERIC_WORD_RE = re.compile(r'^\d+\.?\d*$')
 
 PURPLE_HEX = "FF7030A0"
+RED_HEX = "FFFF0000"           # an ERROR row's NOTES (v1.9.1): stands out in print
 HEADER_FILL_HEX = "FFFFFF00"   # Bent Plates row 2: plain yellow
 
 _THIN = Side(style="thin")
@@ -1002,6 +1003,7 @@ def _update_bent_plates(
         ws.row_dimensions[note['found_at']].height = None
 
     purple_font = Font(color=PURPLE_HEX)
+    red_font = Font(color=RED_HEX)
     for i, row in enumerate(rows_data):
         r = 3 + i
         was = existing.get((_txt(row.get('ORDER')).casefold(),
@@ -1020,7 +1022,7 @@ def _update_bent_plates(
         ws.cell(row=r, column=headers['DYPN'], value=row.get('DYPN'))
         ws.cell(row=r, column=headers['SOURCE MATERIAL'], value=row.get('SOURCE MATERIAL'))
         notes_cell = ws.cell(row=r, column=headers['NOTES'], value=row.get('NOTES'))
-        notes_cell.font = purple_font
+        notes_cell.font = red_font if row.get('_error') else purple_font
 
     # Row 1 title (merged cell; write to top-left)
     ws.cell(row=1, column=1, value=f"BATCH {batch_no}: FORMED PARTS")

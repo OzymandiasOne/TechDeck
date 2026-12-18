@@ -2,7 +2,7 @@
   "id": "922_formingfinder",
   "name": "922 FormingFinder",
   "description": "Discovers formed plate and formed flat bar PDFs in a 922 batch via filename, PO NOTES, and PDF spatial analysis. Copies and merges them, then populates the Bent Plates sheet in the Pallet & Rod Organizer - one entry per order, so a part built for two orders gets a binder copy and a row for each.",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "author": "Anthony Sieben",
   "family": "922",
   "details": {
@@ -16,7 +16,7 @@
       "A formed part is never a rod or a tube. When the organizer lists one only as a rod, the app takes the plate from the QF-QU-09 and adds an action item telling you to add the plate line to the organizer, so its kit page lists the plate too.",
       "A PO note only counts when it says BEND outright. A note with a question mark, like 'BEND?', is treated as a question and skipped - the console names each one it skipped. Change the note to BEND if the part really is formed.",
       "It tracks parts by order AND part number, so when two orders in the batch build the same part, each order gets its own binder copy (the second is named '... (2).pdf') and its own Bent Plates row.",
-      "The shop only forms plate under 1\" thick, so a plate 1\" or thicker that the PO still marks for bending is held back: it goes at the bottom of the Bent Plates sheet with ERROR in its NOTES, its drawing goes into _Problem Drawings.pdf instead of the forming binder, and 922 Kitting gives it no FORMED tag. Flat bars are never held back.",
+      "The shop only forms plate under 1\" thick, so a plate 1\" or thicker that the PO still marks for bending is held back: it goes at the bottom of the Bent Plates sheet with ERROR in red in its NOTES, its drawing goes into _Problem Drawings.pdf instead of the forming binder, and 922 Kitting gives it no FORMED tag. Flat bars are never held back.",
       "It copies and merges the formed-part PDFs and fills in the Bent Plates sheet of the Pallet & Rod Organizer - every cell centered and bordered, the yellow header row, and the CHECK IN WITH QA note kept at the bottom, so there is no formatting left to do by hand."
     ],
     "output": [

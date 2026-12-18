@@ -183,6 +183,21 @@ def test_the_thick_plate_is_an_error_row_at_the_bottom(ff, tmp_path, monkeypatch
     assert all(not sdk.bent_plates_error(r[4]) for r in rows[:-1])
 
 
+def test_the_error_note_is_red_and_the_rest_stay_purple(ff, tmp_path, monkeypatch):
+    batch = _batch(tmp_path)
+    _run(ff, monkeypatch, batch)
+    wb = openpyxl.load_workbook(
+        batch / "Batch 900 - Documentation" / "PO H900 Pallet & Rod Organizer.xlsx")
+    try:
+        ws = wb["Bent Plates"]
+        colors = {row[2].value: row[4].font.color.rgb
+                  for row in ws.iter_rows(min_row=3) if row[2].value}
+    finally:
+        wb.close()
+    assert colors.pop("H2222222-H2-2") == ff.RED_HEX
+    assert set(colors.values()) == {ff.PURPLE_HEX}
+
+
 def test_the_thick_plate_goes_to_problem_drawings_not_the_binder(
         ff, tmp_path, monkeypatch):
     batch = _batch(tmp_path)
