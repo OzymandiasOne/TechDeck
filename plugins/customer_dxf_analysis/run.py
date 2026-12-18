@@ -183,6 +183,18 @@ def _build_line(groups):
 
 
 _TILTED = {"tilted": True}   # builder result: a 2D entity that isn't flat
+_UNREADABLE = {"unreadable": True}   # builder result: a SPLINE we can't evaluate
+
+
+def _build_spline(groups):
+    """SPLINE -> sampled points (sdk.dxf_spline_points; world coordinates).
+    Returns _UNREADABLE rather than guessing a shape it can't evaluate."""
+    pts = sdk.dxf_spline_points(groups)
+    if not pts or len(pts) < 2:
+        return _UNREADABLE
+    layer = next((v for c, v in groups if c == 8), "0")
+    return {"type": "SPLINE", "layer": layer, "points": pts,
+            "length": sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))}
 
 
 def _build_arc(groups, full_circle=False):
@@ -377,13 +389,16 @@ def parse_dxf(path):
                 ent = _build_lwpolyline(groups)
             elif val == "POLYLINE":
                 ent, i = _build_polyline(pairs, i + 1)
+            elif val == "SPLINE":
+                groups, i = _collect_until_next_entity(pairs, i + 1)
+                ent = _build_spline(groups)
             else:
                 skipped[val] = skipped.get(val, 0) + 1
                 i += 1
                 continue
-            if ent is _TILTED:
-                # Reported, never drawn as if it were flat.
-                key = f"{val} (tilted)"
+            if ent is _TILTED or ent is _UNREADABLE:
+                # Reported, never drawn as if it were flat / guessed at.
+                key = f"{val} ({'tilted' if ent is _TILTED else 'unreadable'})"
                 skipped[key] = skipped.get(key, 0) + 1
                 continue
             if ent is not None:
@@ -679,6 +694,21 @@ def _parse(path):
                     entities.append(ent)
                 else:
                     skipped["POLYLINE"] = skipped.get("POLYLINE", 0) + 1
+            elif val == "SPLINE":
+                # Read for measuring and loop closing; never rewritten (an
+                # outline with a spline edge fails its offset per feature).
+                groups, idxs, i = _collect(pairs, i + 1)
+                pts = sdk.dxf_spline_points(groups)
+                if not pts or len(pts) < 2:
+                    skipped["SPLINE (unreadable)"] = (
+                        skipped.get("SPLINE (unreadable)", 0) + 1)
+                else:
+                    idx8 = next((ix for (c, _v), ix in zip(groups, idxs)
+                                 if c == 8), None)
+                    entities.append({
+                        "etype": "SPLINE", "ocs": 1, "pts": pts,
+                        "layer": pairs[idx8][1] if idx8 is not None else "0",
+                        "idx8": idx8})
             else:
                 if val not in ("SEQEND", "VERTEX"):
                     skipped[val] = skipped.get(val, 0) + 1
@@ -821,11 +851,18 @@ def _dist(p, q):
     return math.hypot(p[0] - q[0], p[1] - q[1])
 
 
+# Segment kinds: "l" line, "a" arc, "s" spline (sampled points, read-only:
+# _offset_segments refuses it, so it is never written back).
+
 def _seg_start(s):
+    if s["k"] == "s":
+        return s["pts"][0]
     return s["p1"] if s["k"] == "l" else _pt_on(s["c"], s["r"], s["sa"])
 
 
 def _seg_end(s):
+    if s["k"] == "s":
+        return s["pts"][-1]
     return s["p2"] if s["k"] == "l" else _pt_on(s["c"], s["r"], s["ea"])
 
 
@@ -836,6 +873,8 @@ def _sweep(s):
 def _sample_seg(s, n=16):
     if s["k"] == "l":
         return [s["p1"], s["p2"]]
+    if s["k"] == "s":
+        return s["pts"]
     sw = _sweep(s) or TAU
     sgn = 1.0 if s["ccw"] else -1.0
     return [_pt_on(s["c"], s["r"], s["sa"] + sgn * sw * t / n)
@@ -883,7 +922,11 @@ def _bbox(pts):
 # ---------------------------------------------------------------------------
 
 def _ent_to_seg(ent, rev):
-    """LINE/ARC entity -> traversal segment. DXF arcs always run CCW a0->a1."""
+    """LINE/ARC/SPLINE entity -> traversal segment. DXF arcs always run CCW
+    a0->a1."""
+    if ent["etype"] == "SPLINE":
+        pts = ent["pts"][::-1] if rev else list(ent["pts"])
+        return {"k": "s", "pts": pts, "src": ("ent", ent, rev)}
     if ent["etype"] == "LINE":
         p1, p2 = (ent["p2"], ent["p1"]) if rev else (ent["p1"], ent["p2"])
         return {"k": "l", "p1": p1, "p2": p2, "src": ("ent", ent, rev)}
@@ -895,6 +938,8 @@ def _ent_to_seg(ent, rev):
 
 
 def _ent_endpoints(ent):
+    if ent["etype"] == "SPLINE":
+        return ent["pts"][0], ent["pts"][-1]
     if ent["etype"] == "LINE":
         return ent["p1"], ent["p2"]
     return (_pt_on(ent["c"], ent["r"], ent["a0"]),
@@ -902,7 +947,7 @@ def _ent_endpoints(ent):
 
 
 def _chain_loops(free_ents):
-    """Chain loose LINE/ARC entities into closed loops by endpoint matching.
+    """Chain loose LINE/ARC/SPLINE entities into closed loops by endpoint matching.
 
     Returns (loops, leftover_count). Each loop is a list of segments in
     traversal order. Entities that don't close into a loop are left alone.
@@ -1019,6 +1064,10 @@ def _offset_segments(segs, s):
     returns new segment list; arcs keep center, radius changes."""
     out = []
     for seg in segs:
+        if seg["k"] == "s":
+            raise LoopOffsetError(
+                "This outline has a curved (SPLINE) edge, which can't be "
+                "offset - left unchanged.")
         if seg["k"] == "l":
             dx = seg["p2"][0] - seg["p1"][0]
             dy = seg["p2"][1] - seg["p1"][1]
@@ -1158,6 +1207,8 @@ def _patch_segments(segs, replace):
     for seg in segs:
         kind, ent = seg["src"][0], seg["src"][1]
         if kind == "ent":
+            if ent["etype"] == "SPLINE":   # read-only; _offset_segments refuses it
+                raise LoopOffsetError("A SPLINE edge can't be written back.")
             gi = ent["gi"]
             rev = seg["src"][2]
             if ent["etype"] == "LINE":
@@ -1288,6 +1339,15 @@ def _classify(parsed):
     polys = [e for e in ents if e["etype"] in ("LWPOLYLINE", "POLYLINE")]
 
     loops = []
+    # A spline that ends where it starts is a whole loop by itself (a round
+    # or oval feature); an open one is an edge to chain with its neighbours.
+    for e in ents:
+        if e["etype"] != "SPLINE":
+            continue
+        if len(e["pts"]) > 3 and _dist(e["pts"][0], e["pts"][-1]) < CHAIN_TOL:
+            loops.append([_ent_to_seg(e, rev=False)])
+        else:
+            free.append(e)
     open_polys = 0
     for ent in polys:
         if _prep_poly_loop(ent):

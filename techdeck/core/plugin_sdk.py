@@ -492,6 +492,84 @@ def dxf_ocs_vertex(x, y, bulge, sign):
     return -x, y, -bulge
 
 
+# A DXF SPLINE is a NURBS curve: degree (71), knots (40), control points
+# (10/20), optional weights (41). SolidWorks writes curved flat-pattern
+# edges this way. A reader that skips SPLINE loses those edges, so the
+# outline never closes and its area can't be measured. EB's 902 files had
+# them in 8 of 39 parts in batch 5002. Unlike ARC/CIRCLE, a SPLINE's
+# points are WORLD coordinates already (its 210/220/230 is only the plane
+# it lies in), so it never needs the dxf_ocs_* flip. Checked against
+# SigmaNEST's cleaned copies, which turn each spline into short lines: 10
+# of 10 curved parts matched to 0.001 sq in. Gate: tests/plugins/test_dxf_spline.py.
+
+def dxf_spline_points(groups, samples_per_span: int = 32):
+    """World (x, y) points along a DXF SPLINE entity, start to end.
+
+    `groups` is the entity's (group_code, value) pairs, codes as int or
+    str. Returns None when the curve can't be evaluated exactly: no control
+    points (a fit-points-only spline), knots that don't match the control
+    points, a plane that isn't flat (normal not along Z), or bad numbers.
+    The caller reports those as unreadable; it never guesses a shape.
+    """
+    degree, ctrl, knots, weights = 3, [], [], []
+    normal = {210: 0.0, 220: 0.0, 230: 1.0}
+    try:
+        for code, val in groups:
+            code = int(code)
+            if code == 71:
+                degree = int(val)
+            elif code == 40:
+                knots.append(float(val))
+            elif code == 41:
+                weights.append(float(val))
+            elif code == 10:
+                ctrl.append([float(val), None])
+            elif code == 20 and ctrl:
+                ctrl[-1][1] = float(val)
+            elif code in normal:
+                normal[code] = val
+    except (TypeError, ValueError):
+        return None
+    if dxf_ocs_sign(normal[210], normal[220], normal[230]) == 0:
+        return None
+    if (degree < 1 or len(ctrl) < degree + 1
+            or any(p[1] is None for p in ctrl)
+            or len(knots) != len(ctrl) + degree + 1
+            or any(b < a for a, b in zip(knots, knots[1:]))):
+        return None
+    if len(weights) != len(ctrl):
+        weights = [1.0] * len(ctrl)
+    if any(w <= 0 for w in weights):
+        return None
+    hom = [(x * w, y * w, w) for (x, y), w in zip(ctrl, weights)]
+    last = len(ctrl) - 1
+    u0, u1 = knots[degree], knots[last + 1]
+    if not u1 > u0:
+        return None
+
+    def at(u, span):
+        # de Boor on homogeneous points; `span` has knots[span] <= u <= knots[span+1].
+        d = [list(hom[j + span - degree]) for j in range(degree + 1)]
+        for r in range(1, degree + 1):
+            for j in range(degree, r - 1, -1):
+                lo = knots[j + span - degree]
+                den = knots[j + 1 + span - r] - lo
+                a = 0.0 if den == 0 else (u - lo) / den
+                d[j] = [(1 - a) * d[j - 1][i] + a * d[j][i] for i in range(3)]
+        x, y, w = d[degree]
+        return (x / w, y / w)
+
+    n = max(2, int(samples_per_span))
+    pts = []
+    for span in range(degree, last + 1):
+        a, b = knots[span], knots[span + 1]
+        if b <= a:
+            continue
+        for k in range(0 if not pts else 1, n + 1):
+            pts.append(at(a + (b - a) * k / n, span))
+    return pts or None
+
+
 def load_sibling(plugin_id: str, anchor=None):
     """Import a sibling plugin's run.py as a module and return it.
 
