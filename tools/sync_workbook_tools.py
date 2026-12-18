@@ -204,6 +204,17 @@ TOOL_SECTIONS = [
    "print -- in one color-coded PDF that goes back to the customer. "
    "Read-only: no file is moved or changed.",
    "Active", "0.8.7.7"),
+  ("902 Estimator",
+   "Builds a first-draft cutting quote for a 902 batch in the estimating "
+   "team's own pricing workbook.",
+   "Pastes the customer's part list into a copy of the current pricing "
+   "workbook, measures every raw part file, marks the parts that qualify for "
+   "the small-round-part rate, groups and subtotals the lines by hull, and "
+   "flags each line a person should check -- a missing or unreadable part "
+   "file, an open outline, a material the price table does not know, or a "
+   "listed square footage that cannot match the part. Never writes over an "
+   "existing file; forming and extra operations are still entered by hand.",
+   "Active", "0.8.14"),
  ]),
  ("QUALITY, ESTIMATING & SHOP TOOLS", [
   ("QA Gemba Analyzer",
