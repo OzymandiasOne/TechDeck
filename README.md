@@ -1,4 +1,4 @@
-# TechDeck v0.8.13 - Plate Times
+# TechDeck v0.8.14 - Organizer First
 
 [![Tests](https://github.com/OzymandiasOne/TechDeck/actions/workflows/tests.yml/badge.svg)](https://github.com/OzymandiasOne/TechDeck/actions/workflows/tests.yml)
 
@@ -6,6 +6,66 @@
 for Electric Boat ASA manufacturing workflows
 to colleagues who can't run Python directly. No installs, no PATH changes - just run
 the `.exe`.
+
+---
+
+## What's New in v0.8.14 - Organizer First
+
+Most of this update came from your feedback. Thank you for keeping it coming :)
+
+### 922 FormingFinder
+
+- Now prints the Bent Plates list for you, as `Forming <batch> CS.pdf` next to the
+  forming binder. Every cell on the sheet is centered, and the "CHECK IN WITH QA"
+  note now stays at the bottom instead of being wiped.
+- Now reads the PO from the Pallet & Rod Organizer first. It only falls back to the
+  QF-QU-09 when the organizer doesn't have what it needs.
+- A plate 1" or thicker that the PO still marks for bending now goes into its own
+  `_Problem Drawings.pdf` instead of the forming binder, since we only form plate
+  under 1". It stays on the Bent Plates list, grouped at the bottom with "ERROR" in
+  red, and 922 Kitting now gives it no FORMED tag. Flat bars are never held back.
+
+### 922 Production Packets
+
+- The steps window now has two steps, and you can only pick one of them at a time.
+  Step 1 builds the production packets (the cutting list and the packet drawings),
+  and step 2 is the same as before.
+- Step 1 now makes the batch's sheet in the EB 922 Material Use Tracker for you.
+- The cutting list now opens on an Overview sheet.
+- Every page of `_Problem Drawings.pdf` now says which cutting list sheet it's on.
+- The note heading on pallet 2 is now a darker gold, so it's easier to read.
+
+The tracker sheet is new, so check the first few it makes.
+
+### 922 LST Organizer
+
+Now reads the PO from the Pallet & Rod Organizer first, and only falls back to the
+QF-QU-09 when the organizer doesn't have it. The report's Extra section is gone: a
+file the batch's PO doesn't know now shows under Needs Review.
+
+### Customer DXF Analysis
+
+Parts exported mirrored now come out right: their outlines close and their holes
+sit on the correct side. Curved edges are now read too, so those outlines close and
+measure.
+
+### Fixes
+
+- 911 Setup, 911 Teams Cards and 911 Remove Ticket now find the schedule under its
+  new name, GDEB Schedule. Since the rename they couldn't find it unless you had
+  typed its path into Settings, which was an oversight on my part.
+- A few apps used whichever sheet was open when a workbook was last saved. They now
+  find the right sheet by its headers.
+
+### Feedback Fixes
+
+- 922 Production Packets: step 1 and step 2 can't both be selected.
+- 922 Production Packets: the yellow note heading on pallet 2 is a few shades darker.
+- 922 Production Packets: every Problem Drawings page says which sheet it's on.
+- 922 FormingFinder: plates 1" or thicker go into their own Problem Drawings binder.
+- 922 FormingFinder: centered cells, the QA note stays, and the list prints itself.
+- 922 Production Packets: the tracker sheet and the Overview sheet.
+- 922 FormingFinder and 922 LST Organizer: the Pallet & Rod Organizer is read first.
 
 ---
 
