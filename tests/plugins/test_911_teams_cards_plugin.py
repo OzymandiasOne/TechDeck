@@ -1,6 +1,6 @@
 """Tests for the 911 Teams Cards plugin (split out of 911 Setup 2026-08-10).
 
-Every fixture string below is a REAL value copied off the live EB 922 Schedule
+Every fixture string below is a REAL value copied off the live GDEB Schedule
 (CURRENT PIPELINE) or a 911 BATCH LIST on 2026-08-03 -- the point of these
 tests is that the parsing keeps working on the data that actually arrives, not
 on tidied-up samples.
@@ -264,7 +264,7 @@ MATERIALS = {
 
 
 def _stub_schedule_io(st, monkeypatch, writes, statuses=None, fail=""):
-    """Stand in for the two functions that touch the real EB 922 Schedule.
+    """Stand in for the two functions that touch the real GDEB Schedule.
 
     The row LOOKUP and the COM WRITE are stubbed; everything between them
     (which rows qualify, what they move to, the hand-fix report) is the real
@@ -277,7 +277,7 @@ def _stub_schedule_io(st, monkeypatch, writes, statuses=None, fail=""):
              "status": statuses.get(r["excel_row"], "NEED TEAMS/SETUP")}
             for r in SCHEDULE]
     monkeypatch.setattr(st, "_schedule_status_rows",
-                        lambda *a, **k: (Path("EB 922 Schedule.xlsx"), 6,
+                        lambda *a, **k: (Path("GDEB Schedule.xlsx"), 6,
                                          rows, ""))
     monkeypatch.setattr(
         st, "_write_schedule_statuses",
@@ -509,10 +509,10 @@ def test_a_locked_schedule_still_posts_and_names_the_rows_to_fix(
     spreadsheet someone else has open costs typing, never a card."""
     writes = []
     posted, lines = _stage(st, tmp_path, monkeypatch, writes=writes,
-                           fail="EB 922 Schedule.xlsx opened read-only")
+                           fail="GDEB Schedule.xlsx opened read-only")
     assert len(posted[0]["tasks"]) == 1          # card went out anyway
     blob = "\n".join(lines)
-    assert "Could not update the EB 922 Schedule" in blob
+    assert "Could not update the GDEB Schedule" in blob
     assert "opened read-only" in blob
     assert "row 138" in blob and "V092 503836" in blob
     assert "NEED SETUP" in blob

@@ -14,7 +14,9 @@ Three sets:
                               the assembly sheet then its tubes' own sheets,
                               order-stamped.
   3. `_Problem Drawings.pdf`- every drawing behind a flagged or blank length,
-                              assembly sheets included.
+                              assembly sheets included, each page stamped
+                              with the cutting-list sheet(s) its problem
+                              tube is on (`SHEET: 2.5`) since v1.18.0.
 
 A fourth, `_Everything Else.pdf`, held every sheet that was not an individual
 tube page - plate, rod, and the tube assembly sheets. It was dropped in v1.7.0
@@ -204,7 +206,7 @@ STAMP_SPOTS = ((0.58, 0.17), (0.58, 0.11), (0.40, 0.11), (0.40, 0.17),
                (0.58, 0.24), (0.40, 0.24), (0.14, 0.11))
 
 
-def _stamp_spot(page, words, order):
+def _stamp_spot(page, words, order, text=None):
     """The first of `STAMP_SPOTS` whose patch of page is still blank.
 
     Until v1.10.0 only SAW sheets were stamped, and on those the hand-stamp
@@ -218,7 +220,7 @@ def _stamp_spot(page, words, order):
     all seven spots occupied and the stamp never moves.
     """
     rect = page.rect
-    width = fitz.get_text_length(f"ORDER: {order}", fontname="hebo",
+    width = fitz.get_text_length(text or f"ORDER: {order}", fontname="hebo",
                                  fontsize=STAMP_SIZE)
     for fx, fy in STAMP_SPOTS:
         x, y = rect.width * fx, rect.height * fy
@@ -274,10 +276,27 @@ def _stamp_page(page, order):
                        overlay=False)
 
 
+def _sheet_label(sheets):
+    """`SHEET: 2.5`, or `SHEETS: 1.3, 2.3` when a drawing's problem tubes sit
+    on more than one sheet of the cutting list."""
+    sheets = [str(s) for s in sheets if s]
+    if not sheets:
+        return ""
+    return f"SHEET{'S' if len(sheets) > 1 else ''}: {', '.join(sheets)}"
+
+
+def _stamp_label(page, text):
+    """Write `text` in the stamp's blue on the first blank spot of the sheet -
+    the same spots, size and font as the ORDER stamp."""
+    page.insert_text(_stamp_spot(page, None, None, text=text), text,
+                     fontsize=STAMP_SIZE, fontname="hebo", color=STAMP_COLOR)
+
+
 # ───────────────────────────────────────────────────────────── the binders
 
-def _append(out_doc, sheet, order=None, stamp=False):
-    """Append ONE sheet - (path, page_index) - optionally stamped."""
+def _append(out_doc, sheet, order=None, stamp=False, label=None):
+    """Append ONE sheet - (path, page_index) - optionally stamped with its
+    order (and saw cut highlight), or with a plain `label`."""
     path, page_i = sheet
     src = _open(path)
     try:
@@ -287,6 +306,8 @@ def _append(out_doc, sheet, order=None, stamp=False):
         src.close()
     if stamp:
         _stamp_page(out_doc[start], order)
+    if label:
+        _stamp_label(out_doc[start], label)
     return 1
 
 
@@ -360,19 +381,40 @@ def build(out_dir: Path, batch_no, materials, drawings, log):
         finally:
             doc.close()
 
-    # 3 - the drawings behind a flagged or blank length
+    # 3 - the drawings behind a flagged or blank length. Each page is stamped
+    # with the cutting-list sheet its problem tube is on (Anthony, 2026-12-11:
+    # "stamp the problem drawings with the name of the excel sheet they are
+    # found on"), so the reader knows which sheet to fix without hunting. A
+    # sheet is named after its packet (`_write_workbook`). One part can sit on
+    # two sheets - a material split across pallets files each order on its
+    # own pallet - and one assembly sheet can carry problem tubes from two
+    # materials, so a page collects every sheet of every problem tube it was
+    # bound for. Only the PROBLEM tubes count: a fine tube on the same
+    # assembly sheet is not where the reader has to look.
+    sheets_of = {}
+    for _serial, entries in materials:
+        for e in entries:
+            names = sheets_of.setdefault(e["part"], [])
+            if e.get("packet") and e["packet"] not in names:
+                names.append(e["packet"])
     problems = [e for e in by_part.values()
                 if e["review"] or e["length"] is None]
     if problems:
         doc = fitz.open()
-        seen, pages = set(), 0
+        pages = 0
+        bound_for = {}              # sheet -> the cutting-list sheets it needs
         try:
             for e in sorted(problems, key=lambda e: e["part"]):
                 for src in (assembly_of.get(e["part"]),
                             tube_sheet.get(e["part"])):
-                    if src is not None and src not in seen:
-                        seen.add(src)
-                        pages += _append(doc, src)
+                    if src is None:
+                        continue
+                    names = bound_for.setdefault(src, [])
+                    for name in sheets_of.get(e["part"], []):
+                        if name not in names:
+                            names.append(name)
+            for src, names in bound_for.items():
+                pages += _append(doc, src, label=_sheet_label(names))
             if pages:
                 dest = out_dir / "_Problem Drawings.pdf"
                 doc.save(sdk.long_path(dest), garbage=3, deflate=True)

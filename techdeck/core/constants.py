@@ -171,7 +171,7 @@ def halloween_active(settings=None) -> bool:
 
 # Application metadata
 APP_NAME = "TechDeck"
-APP_VERSION = "0.8.13"  # NEW 911 Plate Times (plate cut times from nest packages, no batch list); 922 Production Packets step 2 finds the 1Ds itself; the Sentry Drone freeze; Award Review's Work Order column; the moon on the Fireworks background
+APP_VERSION = "0.8.14"  # 922 FormingFinder prints the Bent Plates list and holds back plates 1in or thicker; 922 Production Packets makes the tracker sheet and an Overview; FormingFinder and LST read the Pallet & Rod Organizer first; the 911 apps find the GDEB Schedule
 APP_RELEASE_NAME = "TechDeck Beta"
 CONFIG_VERSION = "1.0.0"
 

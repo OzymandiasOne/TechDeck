@@ -362,6 +362,46 @@ def resolve_forecast_dir(override: str = "") -> Optional[Path]:
     return _resolve_root(override, "Forecast and Inventory Reports")
 
 
+# The 922 planning schedule workbook. Renamed "EB 922 Schedule.xlsx" ->
+# "GDEB Schedule.xlsx" on 2026-09-01; the legacy name is still tried so a
+# machine whose OneDrive has not caught up (or an older archived copy) keeps
+# working. Names are tried IN ORDER, first hit wins.
+SCHEDULE_DIR_REL = ("922 QTDR Production Packages", "2 - Planning")
+SCHEDULE_FILENAMES = ("GDEB Schedule.xlsx", "EB 922 Schedule.xlsx")
+
+
+def resolve_922_schedule(override: str = "") -> Optional[Path]:
+    """The 922 planning schedule workbook ('GDEB Schedule.xlsx').
+
+    Resolution order:
+      1) A settings override that EXISTS wins outright.
+      2) An override that no longer exists (e.g. a path saved before the
+         2026-09-01 rename) is retried with each known filename in the SAME
+         folder, so a stale setting self-heals instead of the app reporting
+         "not found" to every user who ever set it.
+      3) Otherwise discover it under whichever Pilot Program root this machine
+         has, trying the current name before the legacy one.
+
+    Returns None if nothing exists. Never matches a "... copy.xlsx" sibling:
+    the filenames are matched exactly, never globbed.
+    """
+    override = (override or "").strip()
+    if override:
+        p = Path(override).expanduser()
+        if exists(p):
+            return p
+        for name in SCHEDULE_FILENAMES:                 # stale name, same folder
+            alt = p.parent / name
+            if exists(alt):
+                return alt
+    for root in pilot_program_roots():
+        for name in SCHEDULE_FILENAMES:
+            p = Path(root).joinpath(*SCHEDULE_DIR_REL, name)
+            if exists(p):
+                return p
+    return None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Batch number parsing / batch folder location
 # ─────────────────────────────────────────────────────────────────────────────
@@ -436,6 +476,138 @@ DYPN_ID_RE = re.compile(
 def is_dypn(text) -> bool:
     """True when `text` is DYPN shaped (trimmed first)."""
     return bool(DYPN_ID_RE.match(str(text or "").strip()))
+
+
+# DXF object coordinate systems (OCS) -- single home for every DXF reader.
+#
+# ARC, CIRCLE, LWPOLYLINE and 2D POLYLINE store their numbers in the entity's
+# OWN coordinate system, set by its extrusion vector (group codes 210/220/230,
+# default 0,0,1). A flat part exported "seen from below" carries (0,0,-1): its
+# X is mirrored and its arcs run the other way. Readers that ignored this put
+# arcs on the wrong side of the part -- EB's 902 flat patterns (2026-12-18):
+# 157 of 286 arcs/circles in batch 5002 were mirrored, so 23 of 39 outlines
+# never closed and every hole position on those parts was wrong. LINE and
+# POINT are always world coordinates and never go through these helpers.
+# Gate: tests/plugins/test_dxf_ocs.py (every DXF reader in plugins/).
+
+def dxf_ocs_sign(nx=0.0, ny=0.0, nz=1.0) -> int:
+    """Which way a 2D DXF entity faces, from its raw 210/220/230 values.
+
+    +1 = (0,0,1): the numbers are world plan-view coordinates as written.
+    -1 = (0,0,-1): mirrored -- run them through dxf_ocs_arc / dxf_ocs_vertex.
+     0 = tilted (or unreadable): not a flat plan-view entity; skip it and
+         report it, never draw it as if it were flat.
+    Missing codes take the DXF defaults (0, 0, 1).
+    """
+    try:
+        nx, ny, nz = float(nx), float(ny), float(nz)
+    except (TypeError, ValueError):
+        return 0
+    length = (nx * nx + ny * ny + nz * nz) ** 0.5
+    if length < 1e-12 or abs(nz) / length < 1.0 - 1e-9:
+        return 0
+    return 1 if nz > 0 else -1
+
+
+def dxf_ocs_arc(cx, cy, start_deg, end_deg, sign):
+    """An ARC/CIRCLE center + CCW start/end angles (degrees, as in the file),
+    between its OCS and the world plan view. `sign` = dxf_ocs_sign(...).
+
+    The mirror is its own inverse: pass world values back through with the
+    same sign to get the numbers to write INTO the file (a patching writer
+    must, or it writes world angles onto a mirrored arc). A CIRCLE has no
+    angles -- pass 0, 360 and use the center.
+    """
+    if sign >= 0:
+        return cx, cy, start_deg, end_deg
+    return -cx, cy, (180.0 - end_deg) % 360.0, (180.0 - start_deg) % 360.0
+
+
+def dxf_ocs_vertex(x, y, bulge, sign):
+    """A 2D polyline vertex (x, y, bulge) between OCS and world; its own
+    inverse, like dxf_ocs_arc. 3D polylines and meshes are world
+    coordinates already -- don't pass their vertices here."""
+    if sign >= 0:
+        return x, y, bulge
+    return -x, y, -bulge
+
+
+# A DXF SPLINE is a NURBS curve: degree (71), knots (40), control points
+# (10/20), optional weights (41). SolidWorks writes curved flat-pattern
+# edges this way. A reader that skips SPLINE loses those edges, so the
+# outline never closes and its area can't be measured. EB's 902 files had
+# them in 8 of 39 parts in batch 5002. Unlike ARC/CIRCLE, a SPLINE's
+# points are WORLD coordinates already (its 210/220/230 is only the plane
+# it lies in), so it never needs the dxf_ocs_* flip. Checked against
+# SigmaNEST's cleaned copies, which turn each spline into short lines: 10
+# of 10 curved parts matched to 0.001 sq in. Gate: tests/plugins/test_dxf_spline.py.
+
+def dxf_spline_points(groups, samples_per_span: int = 32):
+    """World (x, y) points along a DXF SPLINE entity, start to end.
+
+    `groups` is the entity's (group_code, value) pairs, codes as int or
+    str. Returns None when the curve can't be evaluated exactly: no control
+    points (a fit-points-only spline), knots that don't match the control
+    points, a plane that isn't flat (normal not along Z), or bad numbers.
+    The caller reports those as unreadable; it never guesses a shape.
+    """
+    degree, ctrl, knots, weights = 3, [], [], []
+    normal = {210: 0.0, 220: 0.0, 230: 1.0}
+    try:
+        for code, val in groups:
+            code = int(code)
+            if code == 71:
+                degree = int(val)
+            elif code == 40:
+                knots.append(float(val))
+            elif code == 41:
+                weights.append(float(val))
+            elif code == 10:
+                ctrl.append([float(val), None])
+            elif code == 20 and ctrl:
+                ctrl[-1][1] = float(val)
+            elif code in normal:
+                normal[code] = val
+    except (TypeError, ValueError):
+        return None
+    if dxf_ocs_sign(normal[210], normal[220], normal[230]) == 0:
+        return None
+    if (degree < 1 or len(ctrl) < degree + 1
+            or any(p[1] is None for p in ctrl)
+            or len(knots) != len(ctrl) + degree + 1
+            or any(b < a for a, b in zip(knots, knots[1:]))):
+        return None
+    if len(weights) != len(ctrl):
+        weights = [1.0] * len(ctrl)
+    if any(w <= 0 for w in weights):
+        return None
+    hom = [(x * w, y * w, w) for (x, y), w in zip(ctrl, weights)]
+    last = len(ctrl) - 1
+    u0, u1 = knots[degree], knots[last + 1]
+    if not u1 > u0:
+        return None
+
+    def at(u, span):
+        # de Boor on homogeneous points; `span` has knots[span] <= u <= knots[span+1].
+        d = [list(hom[j + span - degree]) for j in range(degree + 1)]
+        for r in range(1, degree + 1):
+            for j in range(degree, r - 1, -1):
+                lo = knots[j + span - degree]
+                den = knots[j + 1 + span - r] - lo
+                a = 0.0 if den == 0 else (u - lo) / den
+                d[j] = [(1 - a) * d[j - 1][i] + a * d[j][i] for i in range(3)]
+        x, y, w = d[degree]
+        return (x / w, y / w)
+
+    n = max(2, int(samples_per_span))
+    pts = []
+    for span in range(degree, last + 1):
+        a, b = knots[span], knots[span + 1]
+        if b <= a:
+            continue
+        for k in range(0 if not pts else 1, n + 1):
+            pts.append(at(a + (b - a) * k / n, span))
+    return pts or None
 
 
 def load_sibling(plugin_id: str, anchor=None):
@@ -1095,6 +1267,36 @@ def apply_toggle_memory(groups: list, remembered: dict) -> list:
     return out
 
 
+def exclusive_toggle_groups(groups: list) -> list:
+    """``groups`` with at most ONE checked group per either/or set. Pure -
+    returns a new list, mutating nothing.
+
+    A group spec may carry ``"exclusive": "<set name>"``. Groups sharing that
+    name are either/or: in the window, ticking one unticks the others
+    (GroupedToggleDialog), and here the FIRST checked one in spec order keeps
+    its tick while the rest lose theirs - so the window's opening state, a
+    remembered state and a headless run all agree. Groups without the key are
+    untouched.
+
+    First used by 922 Production Packets (v1.21.0): its step 1 and step 2 are
+    two runs of a batch on different days, never one run (Carrie, 2026-12-08:
+    "STEP 1 AND STEP 2 WONT BE RUN AT THE SAME TIME CAN U MMAKE IT SO THEY
+    CANT BE SELECTED AT THE SAME TIME").
+    """
+    taken: set = set()
+    out = []
+    for g in groups:
+        g = dict(g)
+        tag = g.get("exclusive")
+        if tag and g.get("checked", True):
+            if tag in taken:
+                g["checked"] = False
+            else:
+                taken.add(tag)
+        out.append(g)
+    return out
+
+
 def request_grouped_toggles(params: dict, groups: list, remember_as: str = "",
                             **kwargs) -> Optional[dict]:
     """Show the two-level master toggle dialog (stages as checkable parents,
@@ -1123,6 +1325,7 @@ def request_grouped_toggles(params: dict, groups: list, remember_as: str = "",
         remembered = load_toggle_memory(remember_as)
         if remembered:
             groups = apply_toggle_memory(groups, remembered)
+    groups = exclusive_toggle_groups(groups)
 
     console = params.get("console")
     if console is not None and hasattr(console, "request_grouped_toggles"):
@@ -1446,6 +1649,38 @@ def visible_sheetnames(wb) -> list:
     return [n for n in wb.sheetnames if wb[n].sheet_state == "visible"]
 
 
+def sheet_by_headers(wb, required: Iterable[str], name: Optional[str] = None,
+                     **scan):
+    """The worksheet to use: the one called `name`, else the first VISIBLE
+    sheet carrying every header in `required`, else None.
+
+    Use this instead of `wb.active`, which is whatever sheet the last person
+    was looking at when they saved. 911 Batch Repeater read the Master Parts
+    List that way and stopped with a false "no header row" when another sheet
+    was open, and 911 PO PDF Extractor APPENDED its rows to the open sheet
+    (2026-12-15). Gate E19.
+
+    `name` matches exactly first, then ignoring case and outer spaces; a sheet
+    with the right name wins even when its headers are wrong, so the caller's
+    own "no header row" message still names the right sheet. Chart sheets are
+    never returned. Extra keywords go to :func:`find_header_row`.
+    """
+    sheets = list(wb.worksheets)
+    if name:
+        key = name.strip().upper()
+        hit = (next((ws for ws in sheets if ws.title == name), None)
+               or next((ws for ws in sheets
+                        if ws.title.strip().upper() == key), None))
+        if hit is not None:
+            return hit
+    required = list(required)
+    for ws in sheets:
+        if ws.sheet_state == "visible" and \
+                find_header_row(ws, required, **scan)[0] is not None:
+            return ws
+    return None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 922 shop-print trees (CAD-AND-SHOP-PRINTS / 7000)
 #
@@ -1673,6 +1908,23 @@ def note_asks_bend(note) -> bool:
     return "bend" in text and "?" in text
 
 
+# A formed part the shop will NOT form. The shop forms plate under 1" thick,
+# but a PO still marks a thicker plate for bending now and then - sent to us in
+# error (2026-12-18). 922 FormingFinder lists such a part on the organizer's
+# Bent Plates sheet anyway, grouped at the bottom with NOTES starting 'ERROR',
+# and 922 Kitting skips every ERROR row, so no kit page stamps it FORMED. This
+# word and this test are the contract between the two apps; a person typing
+# ERROR into a row's NOTES gets the same treatment.
+BENT_PLATES_ERROR = "ERROR"
+_BENT_PLATES_ERROR_RE = re.compile(r"\bERROR\b", re.IGNORECASE)
+
+
+def bent_plates_error(note) -> bool:
+    """True when a Bent Plates NOTES cell marks the row an ERROR: the part is
+    listed, but nobody forms it and 922 Kitting gives it no FORMED tag."""
+    return bool(_BENT_PLATES_ERROR_RE.search(str(note or "")))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 922 tube materials + PO (QF-QU-09) reading
 #
@@ -1740,6 +1992,25 @@ def tube_class(serial) -> Optional[str]:
     return None
 
 
+def tube_row_wins(current, candidate) -> bool:
+    """Should a PO row with serial `candidate` replace `current` as a DYPN's
+    source material, when the DYPN is keyed alone?
+
+    A part built from several materials spans several PO rows - a tube plus
+    its mount plates - so "the last row read wins" picks whichever row
+    happens to come last. The QF-QU-09 and the Pallet & Rod Organizer order
+    those rows differently: reading the organizer last-row-wins dropped 15 of
+    Batch 489's 59 tubes, each re-labelled a 262028653-* mount plate
+    (2026-08-27). So a tube row always wins, and otherwise the first
+    non-empty serial sticks.
+    """
+    if tube_class(candidate):
+        return not tube_class(current)
+    if tube_class(current):
+        return False
+    return current is None and candidate is not None
+
+
 def read_qf_qu_09(po_path: Path):
     """Read a 922 'PO H{n} QF-QU-09 REV C' workbook's PO sheet.
 
@@ -1755,7 +2026,9 @@ def read_qf_qu_09(po_path: Path):
 
     wb = load_workbook_resilient(po_path, data_only=True)
     try:
-        ws = wb['PO'] if 'PO' in wb.sheetnames else wb.active
+        ws = sheet_by_headers(wb, ['ORDER', 'DYPN', 'SOURCE MATERIAL'], name='PO')
+        if ws is None:
+            return order_to_serials, dypn_to_order_serial
         header_row, cols = find_header_row(ws, ['ORDER', 'DYPN', 'SOURCE MATERIAL'])
         if header_row is None:
             return order_to_serials, dypn_to_order_serial
@@ -1771,7 +2044,10 @@ def read_qf_qu_09(po_path: Path):
                 if serial:
                     bucket.add(serial)
             if order and dypn:
-                dypn_to_order_serial[dypn] = (order, serial)
+                # not last-row-wins: a multi-material part's tube row wins
+                prev = dypn_to_order_serial.get(dypn)
+                if prev is None or tube_row_wins(prev[1], serial):
+                    dypn_to_order_serial[dypn] = (order, serial)
         return order_to_serials, dypn_to_order_serial
     finally:
         wb.close()

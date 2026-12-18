@@ -40,7 +40,8 @@ except ModuleNotFoundError:
 
 
 # ===== CONSTANTS =====
-VERSION = "2.5.0"
+VERSION = "2.5.1"
+PO_SHEET = "PO Data"
 
 # Month name to number mapping
 MONTH_MAP = {
@@ -349,11 +350,16 @@ def write_to_excel(output_path: Path, records: List[Dict], log):
         # Resilient: the output workbook may be open in Excel or cloud-only
         # (Hard Rule 13).
         wb = sdk.load_workbook_resilient(str(output_path), log=log)
-        ws = wb.active
+        # by name, then by headers - the open sheet may be anybody's notes,
+        # and rows appended there are lost without a word (v2.5.1)
+        ws = sdk.sheet_by_headers(wb, ['PO NO', 'LINE', 'DYPN'], name=PO_SHEET)
+        if ws is None:
+            ws = wb.create_sheet(PO_SHEET)
+            ws.append(headers)
     else:
         wb = Workbook()
         ws = wb.active
-        ws.title = "PO Data"
+        ws.title = PO_SHEET
         ws.append(headers)
     
     for record in records:

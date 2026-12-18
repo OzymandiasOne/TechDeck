@@ -52,7 +52,9 @@ def _bool_status(ok: bool) -> str:
 def _count_bend_notes(po_path: Path) -> int:
     wb = sdk.load_workbook_resilient(po_path, data_only=True)
     try:
-        ws = wb['PO'] if 'PO' in wb.sheetnames else wb.active
+        ws = sdk.sheet_by_headers(wb, ['DYPN', 'NOTES'], name='PO')
+        if ws is None:
+            return 0
         hr, cols = sdk.find_header_row(ws, ['DYPN', 'NOTES'])
         if hr is None or 'NOTES' not in cols:
             return 0
@@ -256,8 +258,9 @@ def _audit_911(batch: str, batch_folder: Path, log, cancel_event=None):
     if sdk.exists(batch_list):
         wb = sdk.load_workbook_resilient(batch_list, data_only=True)
         try:
-            ws = wb["BATCH"] if "BATCH" in wb.sheetnames else wb.active
-            col = sdk.find_header_col(ws, "Nest Pkg Nbr", header_row=3)
+            ws = sdk.sheet_by_headers(wb, ["Nest Pkg Nbr"], name="BATCH")
+            col = (sdk.find_header_col(ws, "Nest Pkg Nbr", header_row=3)
+                   if ws is not None else None)
             seen = set()
             if col:
                 for r in range(4, ws.max_row + 1):

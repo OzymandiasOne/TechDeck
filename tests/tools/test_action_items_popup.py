@@ -35,8 +35,12 @@ PLUGINS = ROOT / "plugins"
 # it forces whoever adds the next one to say which half of the rule it meets.
 EXPECTED_ITEMS = {
     # "the output will make the NEXT app do the wrong thing"
-    "922_formingfinder": 1,     # Bent Plates row with no SOURCE MATERIAL — 922
-                                # Kitting stamps FORMED off that column
+    "922_formingfinder": 2,     # Bent Plates row with no SOURCE MATERIAL — 922
+                                # Kitting stamps FORMED off that column; and a
+                                # formed part the organizer lists only as a rod
+                                # or tube (v1.8.0, Batches 522/523): Kitting's
+                                # kit page indexes into PO Info Drop, so that
+                                # part's kit page has no plate on it at all
     "922_kitting": 3,           # no Bent Plates sheet / no DYPN column (NOT ONE
                                 # part tagged), and a tag that could not be written
     # "a whole stage produced nothing usable"

@@ -257,6 +257,7 @@ def _collect_bent_plates(wb, log, params) -> dict[str, set[str]]:
     header_row = 2
     dypn_col = None
     src_col = None
+    notes_col = None
     last_col = max(int(ws.UsedRange.Columns.Count), 8)
     for c in range(1, last_col + 1):
         val = ws.Cells(header_row, c).Value
@@ -267,6 +268,8 @@ def _collect_bent_plates(wb, log, params) -> dict[str, set[str]]:
             dypn_col = c
         elif name == "SOURCE MATERIAL":
             src_col = c
+        elif name == "NOTES":
+            notes_col = c
     if dypn_col is None:
         sdk.flag_action(
             params,
@@ -278,16 +281,28 @@ def _collect_bent_plates(wb, log, params) -> dict[str, set[str]]:
         log("  WARNING: SOURCE MATERIAL column not found in Bent Plates header; "
             "falling back to DYPN-only FORMED matching")
 
+    # A row whose NOTES say ERROR is a plate the shop does not form (1" or
+    # thicker, sent to us in error - 922 FormingFinder v1.9.0 lists it at the
+    # bottom of the sheet): it gets no FORMED tag (2026-12-18).
+    is_error = getattr(sdk, "bent_plates_error", None)
+    errors: list[str] = []
     bent: dict[str, set[str]] = {}
     last_row = max(int(ws.UsedRange.Rows.Count), 3)
     for r in range(3, last_row + 1):
         key = _norm(ws.Cells(r, dypn_col).Value)
         if not key:
             continue
+        if (notes_col is not None and is_error is not None
+                and is_error(ws.Cells(r, notes_col).Value)):
+            errors.append(str(ws.Cells(r, dypn_col).Value).strip())
+            continue
         src = _norm(ws.Cells(r, src_col).Value) if src_col is not None else ""
         sources = bent.setdefault(key, set())
         if src:
             sources.add(src)
+    if errors:
+        log(f"  Bent Plates marks {len(errors)} part(s) ERROR - not formed, so "
+            f"no FORMED tag: {', '.join(errors)}")
     return bent
 
 

@@ -345,6 +345,19 @@ def _find_header_col(ws, header_name: str, header_row: int):
     return None
 
 
+def _batch_sheet(wb, batch_list_path: Path):
+    """The BATCH LIST's 'BATCH' sheet, or the visible sheet holding its
+    headers when it was renamed - never just the one left open (v2.6.2)."""
+    ws = sdk.sheet_by_headers(wb, ["Nest Pkg Nbr", "DYPN"], name="BATCH")
+    if ws is None:
+        wb.close()
+        raise sdk.UserFacingError(
+            f"{batch_list_path.name} has no 'BATCH' sheet.",
+            "Check that the sheet with the 'Nest Pkg Nbr' and 'DYPN' columns "
+            "is still there and isn't hidden, then run this again.")
+    return ws
+
+
 def _get_unique_nests_from_batch_list(batch_list_path: Path) -> list:
     """
     Read the BATCH LIST 'BATCH' sheet.
@@ -355,7 +368,7 @@ def _get_unique_nests_from_batch_list(batch_list_path: Path) -> list:
     follow the same ordering the operator sees in the file system.
     """
     wb = sdk.load_workbook_resilient(batch_list_path, data_only=True)
-    ws = wb["BATCH"] if "BATCH" in wb.sheetnames else wb.active
+    ws = _batch_sheet(wb, batch_list_path)
 
     nest_col = _find_header_col(ws, "Nest Pkg Nbr", header_row=3)
     if nest_col is None:
@@ -482,7 +495,7 @@ def _resolve_dypn_qty_col(batch_list_path: Path, nest_packages_folder: Path,
     """
     HEADER_ROW = 3
     wb = sdk.load_workbook_resilient(batch_list_path, data_only=True)
-    ws = wb["BATCH"] if "BATCH" in wb.sheetnames else wb.active
+    ws = _batch_sheet(wb, batch_list_path)
 
     col_labeled = _find_header_col(ws, "DYPN QTY", HEADER_ROW)
     col_mat = _find_header_col_prefix(ws, "Material Amount", HEADER_ROW)
@@ -563,7 +576,7 @@ def _swap_batch_list_headers(batch_list_path: Path, col_a: int, col_b: int, log)
     """
     try:
         wb = sdk.load_workbook_resilient(batch_list_path)
-        ws = wb["BATCH"] if "BATCH" in wb.sheetnames else wb.active
+        ws = _batch_sheet(wb, batch_list_path)
         a, b = ws.cell(3, col_a).value, ws.cell(3, col_b).value
         ws.cell(3, col_a).value = b
         ws.cell(3, col_b).value = a
@@ -598,7 +611,7 @@ def _get_batch_rows_for_nest(batch_list_path: Path, nest_number: str,
     Returns list of 6-tuples in that order.
     """
     wb = sdk.load_workbook_resilient(batch_list_path, data_only=True)
-    ws = wb["BATCH"] if "BATCH" in wb.sheetnames else wb.active
+    ws = _batch_sheet(wb, batch_list_path)
 
     HEADER_ROW = 3
 
@@ -2086,7 +2099,7 @@ def _find_template_911(template_dir: Path, plate: bool = False) -> Path:
 # Generate Teams Cards -- delegated to the sibling 911 Teams Cards plugin
 # ===========================================================================
 # This whole engine (card work list, payload, posted-card ledger, and the
-# EB 922 Schedule STATUS write-back) MOVED to plugins/911_teams_cards on
+# GDEB Schedule STATUS write-back) MOVED to plugins/911_teams_cards on
 # 2026-08-10 when Teams cards became their own app, so nobody has to generate
 # cards just to set up a batch (C.D. 2026-08-06). 911 Setup still offers the
 # stage as an optional first step -- now defaulting OFF -- and still needs the
@@ -2126,7 +2139,7 @@ def _dialog_groups() -> list:
     2026-07-31).
 
     "Generate Teams Cards" leads, and is the one stage that is NOT about the
-    batch you are setting up: it cards every nest the EB 922 Schedule marks
+    batch you are setting up: it cards every nest the GDEB Schedule marks
     NEED TEAMS/SETUP, so it runs before the batch prompt (v1.8.0). Check it
     alone and the plugin never asks for a batch number.
 
@@ -2814,7 +2827,7 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
             shown = "\n".join(f"  - {n}" for n in unrated_nests[:25])
             body = (f"{len(unrated_nests)} of {total_nests} nest(s) were stamped "
                     f"WITHOUT a difficulty label because the nest has no rating "
-                    f"colour on the EB 922 Schedule (CURRENT PIPELINE, column E), "
+                    f"colour on the GDEB Schedule (CURRENT PIPELINE, column E), "
                     f"is marked N/A, or is not listed:\n\n{shown}"
                     + ("\n  ..." if len(unrated_nests) > 25 else "")
                     + "\n\nEverything else on those packets stamped normally.")
@@ -2912,7 +2925,7 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
             try:
                 _sched_template = cards_mod._load_card_template()
             except (OSError, json.JSONDecodeError) as exc:
-                log(f"\n  ! EB 922 Schedule STATUS not updated - "
+                log(f"\n  ! GDEB Schedule STATUS not updated - "
                     f"card_template.json could not be read ({exc}).")
         if cards_mod is not None and _sched_template is not None:
             cards_mod._advance_schedule_status(
@@ -2924,7 +2937,7 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
                                     cards_mod._STATUS_AFTER_SETUP_DEFAULT),
                 cancel_event)
     elif do_folders or do_nest_data or do_inspection or do_stamping:
-        log("\n  (EB 922 Schedule STATUS left alone - a partial re-run does "
+        log("\n  (GDEB Schedule STATUS left alone - a partial re-run does "
             "not mark a nest set up.)")
 
     progress_callback(100)

@@ -123,7 +123,7 @@ except ModuleNotFoundError:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
     from techdeck.core import plugin_sdk as sdk
 
-VERSION = "2.9.1"
+VERSION = "2.9.2"
 
 # The 'TechDeck 922 Setup - Create Production Cards' Power Automate flow.
 # Baked in so a fresh install posts out of the box (same pattern as the
@@ -1016,8 +1016,9 @@ def _read_po_order_ppns(rev_c: Path, log) -> list[tuple[str, str]]:
     forward-filled since it repeats per line item on some copies."""
     wb = sdk.load_workbook_resilient(rev_c, log=log, data_only=True)
     try:
-        ws = wb["PO"] if "PO" in wb.sheetnames else wb.active
-        header_row, cols = sdk.find_header_row(ws, ["ORDER", "PPN"])
+        ws = sdk.sheet_by_headers(wb, ["ORDER", "PPN"], name="PO")
+        header_row, cols = (sdk.find_header_row(ws, ["ORDER", "PPN"])
+                            if ws is not None else (None, {}))
         if header_row is None:
             raise sdk.UserFacingError(
                 f"Could not find the ORDER / PPN header row on the PO sheet "

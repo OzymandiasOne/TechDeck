@@ -36,6 +36,11 @@ never be checked, even while its parent is enabled (mirrors SelectionDialog's
 letting anyone select it). Disabled children always report False in
 ``result_map()``. First used by the 911 Batch Repeater's retired legacy grabs.
 
+A group spec may carry ``"exclusive": "<set name>"``: groups sharing it are
+either/or - ticking one unticks the others, and if several open ticked only the
+first keeps its tick (``sdk.exclusive_toggle_groups``). First used by 922
+Production Packets, whose step 1 and step 2 are two separate runs of a batch.
+
 ``result_map()`` returns::
 
     {"teams_setup": {"enabled": True, "options": {"labels": True}}, ...}
@@ -85,7 +90,11 @@ class GroupedToggleDialog(QDialog):
                  run_button_text="Run Selected"):
         super().__init__(parent)
 
-        self._groups = [dict(g) for g in groups]
+        from techdeck.core.plugin_sdk import exclusive_toggle_groups
+        self._groups = [dict(g) for g in exclusive_toggle_groups(groups)]
+        # {group key: either/or set name} for the groups that have one
+        self._exclusive = {g["key"]: g["exclusive"] for g in self._groups
+                           if g.get("exclusive")}
         self._suppress = False  # guards itemChanged while we grey children
         # {group key: {child key: bool}} - what a skipped stage's options were
         # set to before they were shown unticked; see _apply_child_enable
@@ -207,6 +216,14 @@ class GroupedToggleDialog(QDialog):
         if item.parent() is None:
             gkey = item.data(0, self._KEY_ROLE)
             self._apply_child_enable(gkey)
+            # Either/or: ticking this stage unticks the others in its set.
+            # Each untick comes back through here as an UNtick, so it stops.
+            tag = self._exclusive.get(gkey)
+            if tag and item.checkState(0) == Qt.CheckState.Checked:
+                for other, other_tag in self._exclusive.items():
+                    if other != gkey and other_tag == tag:
+                        self._parents[other].setCheckState(
+                            0, Qt.CheckState.Unchecked)
             # Ticking a stage on/off only greys/ungreys its options — it never
             # folds or unfolds the group (that's the name-click's job). An
             # unchecked stage therefore stays collapsed and skipped.

@@ -8,7 +8,8 @@ the material number, the batch and the pallet across the top and then part
 name, saw cut length, quantity and the order it came in on - Carrie's
 formatting, lifted from the two sheets she marked up. A row worth a second look
 gets an arrow in the Problem? column, which brings up the X at the top of the
-sheet.
+sheet. In front of them all sits the Overview, a cover page with one row per
+sheet: its material, its total length and its X.
 
 A material whose parts fill one pallet and spill onto the next is listed twice
 (or three times) by the Pallet Organizer, and each listing gets its own sheet
@@ -76,12 +77,20 @@ assert _RS_SPEC is not None and _RS_SPEC.loader is not None
 rs = _ilu.module_from_spec(_RS_SPEC)
 _RS_SPEC.loader.exec_module(rs)
 
-VERSION = "1.16.0"
+_TS_SPEC = _ilu.spec_from_file_location(
+    'techdeck_922_tracker_sheet',
+    Path(__file__).resolve().parent / 'tracker_sheet.py')
+assert _TS_SPEC is not None and _TS_SPEC.loader is not None
+ts = _ilu.module_from_spec(_TS_SPEC)
+_TS_SPEC.loader.exec_module(ts)
+
+VERSION = "1.21.1"
 
 PACKETS_FOLDER = "Production Packets"
 PACKETS_SUBFOLDER = "TechDeck Packets"   # our own folder; nothing to overwrite
 ORGANIZER_GLOB = "*Pallet & Rod Organizer*.xlsx"
 TRACKER_FOLDER = "2 - Planning"
+TRACKER_NAME = "EB 922 Material Use Tracker.xlsx"
 TRACKER_GLOB = "*Material Use Tracker*.xlsx"
 INFO_SHEET = "PO Info Drop"
 SAW_PALLET = "SAW"
@@ -118,6 +127,21 @@ NOT_BOUND = "not checked"
 LAST_COL = "F"
 DATA_COLS = "ABCDE"
 ROW_H, ROW_H_TALL = 20.1, 24.95
+# The Overview sheet - the cover page Carrie mocked up (2026-12-11): one row
+# per material sheet, in tab order, each sheet's total and X pulled across by
+# formula. Her mock-up was an Excel TABLE, and a table wants ONE formula down a
+# column, so it flagged every row of "Problem?" as inconsistent - each row
+# points at its own sheet. So it is plain cells wearing her table's style
+# (TableStyleLight18 in her theme): olive lines, an olive rule under the
+# headers, light olive bands.
+OVERVIEW_SHEET = rs.OVERVIEW_SHEET
+OVERVIEW_LINE, OVERVIEW_BAND = "9BBB59", "EBF1DE"   # accent3, and its tint .8
+OVERVIEW_COLS = (("A", "Pallet Designator", 19.86),
+                 ("B", "Source Material", 18.71),
+                 ("C", "Description", 37.43),
+                 ("D", "Total Length Needed", 23.57),
+                 ("E", "Problem?", 12.86))
+OVERVIEW_HEAD_H, OVERVIEW_ROW_H = 42, 15.75
 
 
 # ───────────────────────────────────────────────────────────────── the batch
@@ -879,6 +903,9 @@ def _write_workbook(dest: Path, batch_no, materials, log):
     A row the reader was unsure about gets an ARROW in the Problem? column
     instead of the yellow highlight we used before. The X in F1 then appears by
     formula, so a sheet with anything to look at says so at the top.
+
+    The first sheet is the Overview, a cover page listing every sheet behind
+    it (`_write_overview`).
     """
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -888,7 +915,8 @@ def _write_workbook(dest: Path, batch_no, materials, log):
 
     wb = Workbook()
     wb.remove(wb.active)
-    used = set()
+    used = {OVERVIEW_SHEET}
+    cover = []                      # (sheet, A1, A2) for the Overview
     flagged = 0
     for serial, entries in materials:
         saw = entries[0]["pallet"] == SAW_PALLET
@@ -901,6 +929,8 @@ def _write_workbook(dest: Path, batch_no, materials, log):
         ws.merge_cells("C1:D1")
         ws["A1"] = (int(serial) if str(serial).isdigit()
                     else _tidy(serial))
+        cover.append((ws.title, ws["A1"].value,
+                      _tidy(entries[0]["mat_text"])))
         ws["B1"] = "Electric Boat"
         ws["C1"] = f"Batch {batch_no}: Pallet {entries[0]['org_pallet']}"
         ws["E1"] = TOTAL_FORMULA
@@ -975,10 +1005,80 @@ def _write_workbook(dest: Path, batch_no, materials, log):
                                      else None)
             ws.row_dimensions[r].height = ROW_H
 
+    _write_overview(wb, cover)
     sdk.save_workbook(wb, _guard_output(dest), log=log)
     if flagged:
         log(f"{flagged} row(s) marked with an arrow in the Problem? column")
     return dest
+
+
+def _designator(name):
+    """(value, number format) for a sheet name in the Overview's column A.
+
+    1.1 goes in as a NUMBER, the way Carrie typed hers: as text, Excel marks
+    each one with a green "number stored as text" triangle. It keeps the
+    decimals it was named with, so 1.10 still reads 1.10. SAW.1 stays text.
+    """
+    head, dot, tail = str(name).partition(".")
+    if dot and head.isdigit() and tail.isdigit():
+        return float(name), "0." + "0" * len(tail)
+    return name, "General"
+
+
+def _write_overview(wb, cover):
+    """The cover page, made the workbook's first and open sheet.
+
+    One row per material sheet, in tab order: Pallet Designator, Source
+    Material, Description, Total Length Needed, Problem? (Carrie, 2026-12-11).
+    The last two are live formulas on that sheet's E1 and F1, so a length
+    typed in by hand moves the cover's total and its X too. The first three
+    are the values the sheet's own A1 and A2 hold.
+    """
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    line = Side(style="thin", color=OVERVIEW_LINE)
+    rule = Side(style="medium", color=OVERVIEW_LINE)
+    center = Alignment(horizontal="center", vertical="center")
+    band = PatternFill("solid", fgColor=OVERVIEW_BAND)
+
+    ws = wb.create_sheet(OVERVIEW_SHEET, 0)
+    wb.active = 0
+    # the description column grows for a longer material line than hers -
+    # hers is 37.43 for 35 characters
+    widest = max((len(text) for _n, _s, text in cover), default=0)
+    for col, header, width in OVERVIEW_COLS:
+        if col == "C":
+            width = max(width, widest + 2.5)
+        ws.column_dimensions[col].width = width
+        cell = ws[f"{col}1"]
+        cell.value = header
+        cell.font = Font(name="Calibri", size=12, bold=True, color="000000")
+        cell.alignment = center
+        cell.border = Border(left=line, right=line, top=line, bottom=rule)
+    ws.row_dimensions[1].height = OVERVIEW_HEAD_H
+
+    last = len(cover) + 1
+    for r, (name, serial, text) in enumerate(cover, start=2):
+        ref = "'" + name.replace("'", "''") + "'!"
+        designator, fmt = _designator(name)
+        for col, value in (("A", designator), ("B", serial), ("C", text),
+                           ("D", f"={ref}E1"), ("E", f"={ref}{X_CELL}")):
+            cell = ws[f"{col}{r}"]
+            cell.value = value
+            cell.font = Font(name="Calibri", size=12, color="000000")
+            cell.alignment = center
+            cell.border = Border(left=line, right=line,
+                                 bottom=line if r == last else None)
+            if r % 2 == 0:
+                cell.fill = band
+        ws[f"A{r}"].number_format = fmt
+        ws.row_dimensions[r].height = OVERVIEW_ROW_H
+
+    # a cover page gets printed, and its five columns are wider than a
+    # portrait page - without this, Total Length and Problem? land on page 2
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
 
 
 # ──────────────────────────────────────────────────────────────── the report
@@ -1375,9 +1475,18 @@ def _packet_sort(packet):
     return (head == SAW_PALLET, head, int(tail) if tail.isdigit() else 0)
 
 
+# Two parent steps, one per run of a batch (v1.17.0, asked for 2026-12-11:
+# "the first two options nested under one option ... two parent options
+# total"). Step 1's two halves are ticks under it; step 2's ticks are below.
+STEP_ONE = "step_one"
+STEP_TRACKER = "tracker_sheet"
 STEP_LIST = "cutting_list"
 STEP_PACKETS = "packet_drawings"
 STEP_BINDERS = "run_binders"
+# Step 1 and step 2 are EITHER/OR (v1.21.0): they are two runs of a batch on
+# different days, never one run. Both parents carry this set name, so the
+# window unticks one when the other is ticked (sdk.exclusive_toggle_groups).
+STEPS_SET = "run_of_the_batch"
 # What step 2 builds, each its own tick under it in the window: the two
 # folders the binders are made from (one tick for the pair), then a tick per
 # binder. The window opens before the batch is picked, so the pallets are the
@@ -1396,30 +1505,49 @@ def _dialog_groups() -> list:
     run to the second meant leaving the app, flipping it, and remembering to
     flip it back before the next batch.
 
-    EVERYTHING starts ticked, step 2 and all five options under it
-    (Anthony, 2026-11-23: "Have all of them on by default", then, on seeing
-    step 2 open unticked: "should be toggled by default right?"). That is
-    safe on a batch's FIRST run too: the 1Ds are not nested yet, so step 2
-    finds none and is skipped (v1.16.0).
+    Step 1 and step 2 are EITHER/OR (v1.21.0, Carrie's telemetry row
+    2026-12-08: "STEP 1 AND STEP 2 WONT BE RUN AT THE SAME TIME CAN U MMAKE
+    IT SO THEY CANT BE SELECTED AT THE SAME TIME"; Anthony said make it so
+    2026-12-14). Ticking one unticks the other. Step 1 opens ticked, because
+    the window opens before the batch is picked and the first run of a batch
+    is step 1; every option under both steps still starts ticked (Anthony,
+    2026-11-23: "Have all of them on by default"). Until v1.21.0 both steps
+    opened ticked, and a batch's second run left step 1 ticked unless
+    somebody cleared it - rebuilding the cutting list and the packet binders
+    again on the day the binders were wanted.
 
     The window is deliberately NOT sticky (no remember_as): the two runs of
     a batch want different ticks, so "what I ticked last time" is the wrong
     default for the next run either way.
+
+    Two parents, one per run of a batch (v1.17.0, 2026-12-11): step 1's
+    jobs are ticks under it, the way step 2's folders and binders are under
+    step 2. The tracker sheet is the first of them (v1.19.0) - it is the
+    first thing Carrie does for a batch, and a batch that already has its
+    sheet is left alone, so leaving it ticked on a re-run costs nothing.
     """
     return [
-        {"key": STEP_LIST,
-         "label": "Build the cutting list",
+        {"key": STEP_ONE,
+         "label": "Build the production packets (step 1)",
          "checked": True,
-         "children": []},
-        {"key": STEP_PACKETS,
-         "label": "Bind the packet drawings",
-         "checked": True,
-         "children": []},
+         "exclusive": STEPS_SET,
+         "children": [
+             {"key": STEP_TRACKER,
+              "label": "Make the tracker sheet",
+              "checked": True},
+             {"key": STEP_LIST,
+              "label": "Build the cutting list",
+              "checked": True},
+             {"key": STEP_PACKETS,
+              "label": "Bind the packet drawings",
+              "checked": True},
+         ]},
         {"key": STEP_BINDERS,
          # short on purpose: the window clips a label past ~45 characters,
          # and the subtext already says step 2 waits for the 1Ds
          "label": "Build the production run binders (step 2)",
-         "checked": True,
+         "checked": False,
+         "exclusive": STEPS_SET,
          # Asked for 2026-11-23. A part left unticked is not rebuilt and
          # not deleted - the binders use what is already on disk.
          "children": [
@@ -1446,19 +1574,31 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
         params, _dialog_groups(),
         window_title="922 Production Packets",
         header="922 Production Packets - Select Steps",
-        subtext=("Steps run top to bottom. Uncheck a step to skip it. Step 2 "
-                 "is skipped until your 1Ds are in the TechDeck Packets "
-                 "folder. Click its name to choose what it builds."),
+        subtext=("Pick step 1 or step 2 - they are two separate runs of the "
+                 "batch. Step 2 needs your 1Ds in the TechDeck Packets "
+                 "folder. Click a step's name to choose what it builds."),
         run_button_text="Run Selected",
     )
     if choices is None:
         log("Step selection cancelled - nothing was run.")
         cancel_event.set()  # user cancel: not a successful (ticket-earning) run
         return
-    do_list, do_packets, do_binders = (
-        bool(choices.get(key, {}).get("enabled"))
-        for key in (STEP_LIST, STEP_PACKETS, STEP_BINDERS))
-    step_one = do_list or do_packets
+    # A tick under a step counts only while the step itself is ticked. A
+    # missing child key means "build it", same as step 2's.
+    one = choices.get(STEP_ONE, {})
+    one_opts = dict(one.get("options") or {})
+    do_tracker, do_list, do_packets = (
+        bool(one.get("enabled")) and bool(one_opts.get(key, True))
+        for key in (STEP_TRACKER, STEP_LIST, STEP_PACKETS))
+    step_one = do_tracker or do_list or do_packets
+    if one.get("enabled") and not step_one:
+        log("Step 1 was selected with nothing under it selected - skipped.")
+    do_binders = bool(choices.get(STEP_BINDERS, {}).get("enabled"))
+    if step_one and do_binders:
+        # Only an older window without either/or support can send both.
+        log("Step 1 and step 2 are separate runs of a batch - running "
+            "step 1 only. Run the app again for step 2.")
+        do_binders = False
     binder_opts = dict(choices.get(STEP_BINDERS, {}).get("options") or {})
     if do_binders and binder_opts and not any(binder_opts.values()):
         log("Step 2 was selected with nothing under it selected - skipped.")
@@ -1477,24 +1617,114 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
     log(f"Batch {batch_no}: {batch_path}")
     progress_callback(5)
 
-    # Both halves ticked in one pass share the bar, half each. That is a
-    # re-run - the 1Ds have to exist already - but nothing stops it.
+    # One step per run (v1.21.0) - the window makes them either/or.
     if step_one:
         _step_one(params, log, batch_no, batch_path, root_922,
-                  (lambda p: progress_callback(p // 2)) if do_binders
-                  else progress_callback,
-                  cancel_event, do_list, do_packets, more_to_come=do_binders)
-    if do_binders:
+                  progress_callback, cancel_event, do_list, do_packets,
+                  do_tracker=do_tracker)
+    elif do_binders:
         finished = _run_step_two(
             params, settings, log, batch_no, batch_path, root_922,
-            (lambda p: progress_callback(50 + p // 2)) if step_one
-            else progress_callback,
-            cancel_event, binder_opts, after_step_one=step_one)
+            progress_callback, cancel_event, binder_opts)
         if not finished:
             return
 
     if console is not None and hasattr(console, "safe_colored_log"):
         console.safe_colored_log("Get out me swamp!", SWAMP_GREEN)
+
+
+def _tracker_groups(tubes, pallet_map, log):
+    """[(pallet, [(serial, organizer text)])] for the tracker sheet, in its
+    order: pallet 1, 2, 3 (and any higher), then SAW; each pallet's materials
+    in the organizer's own order. The serial comes off the PO Info Drop -
+    the organizer's lower half names a material by size, not by serial."""
+    serial_of = {}
+    for t in tubes:
+        serial_of.setdefault(_norm_material(t["desc"]), str(t["serial"]))
+    listed = []
+    for key, entries in pallet_map.items():
+        for e in entries:
+            pallet = SAW_PALLET if e["saw"] else e["pallet"]
+            serial = serial_of.get(key, "")
+            if not serial:
+                log(f"WARNING: tracker sheet - no serial for {e['text']} on "
+                    f"the PO Info Drop; its ITEM is left blank")
+            listed.append((pallet, e["order"], serial, e["text"]))
+    rank = lambda p: (1, 0) if p == SAW_PALLET else (0, int(p) if str(p).isdigit() else 99)
+    groups = {}
+    for pallet, _o, serial, text in sorted(listed, key=lambda x: (rank(x[0]), x[1])):
+        groups.setdefault(pallet, []).append((serial, text))
+    return list(groups.items())
+
+
+def _make_tracker_sheet(params, log, root_922, batch_no, tubes, pallet_map):
+    """The batch's sheet in the EB 922 Material Use Tracker (v1.19.0) - the
+    rules are in tracker_sheet.py. A batch that has its sheet already is
+    left exactly as it is, and anything that stops the sheet being made is
+    a WARNING: the cutting list and the packets still get built."""
+    folder = Path(root_922) / TRACKER_FOLDER if root_922 else None
+    hits = [p for p in (sdk.files_in(folder, ".xlsx") if folder else [])
+            if "MATERIAL USE TRACKER" in p.name.upper()
+            and not p.name.startswith("~$")]
+    if not hits:
+        log(f"WARNING: no Material Use Tracker in '{TRACKER_FOLDER}' - the "
+            f"tracker sheet was not made")
+        sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
+                            "The tracker sheet was not made - no tracker found.")
+        return
+    # This WRITES to a shared workbook, so it never guesses between files:
+    # the tracker by its own name, else the only one there. A copy or a
+    # OneDrive conflict file ('... - Copy', '...-LAPTOP') sorts before the
+    # real one, so hits[0] could have been the copy (code review, 0.8.14).
+    exact = [p for p in hits if p.name.casefold() == TRACKER_NAME.casefold()]
+    if exact:
+        tracker = exact[0]
+    elif len(hits) == 1:
+        tracker = hits[0]
+    else:
+        names = ", ".join(sorted(p.name for p in hits))
+        log(f"WARNING: {len(hits)} Material Use Trackers in "
+            f"'{TRACKER_FOLDER}' and none is named '{TRACKER_NAME}' ({names}) "
+            f"- the tracker sheet was not made")
+        sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
+                            "The tracker sheet was not made - more than one "
+                            "tracker, and none has the usual name.")
+        return
+    log(f"Making the tracker sheet for batch {batch_no}...")
+    try:
+        wb = sdk.load_workbook_resilient(tracker, read_only=True,
+                                         data_only=True, log=log)
+        try:
+            if any(n.strip() == str(batch_no) for n in wb.sheetnames):
+                log(f"{tracker.name} already has a sheet for batch {batch_no} "
+                    f"- left exactly as it is")
+                return
+            history = ts.read_history(wb, batch_no)
+        finally:
+            wb.close()
+        rows = ts.plan_rows(_tracker_groups(tubes, pallet_map, log), history)
+        if not any(rows):
+            log("WARNING: the organizer lists no pallet materials - the "
+                "tracker sheet was not made")
+            sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
+                                "The tracker sheet was not made.")
+            return
+        saved = ts.backup(tracker, batch_no, log)
+        log(f"Backed up the tracker first: {saved}")
+        result = ts.write_sheet(tracker, batch_no, rows, log)
+    except Exception as exc:              # PluginCancelled is not an Exception
+        log(f"WARNING: the tracker sheet was not made - {exc}")
+        sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
+                            "The tracker sheet was not made - see the console.")
+        return
+    if result == "exists":
+        log(f"{tracker.name} got a sheet for batch {batch_no} while this ran "
+            f"- left exactly as it is")
+        return
+    shown = sum(1 for r in rows if r)
+    log(f"Tracker sheet '{batch_no}' added to {tracker.name}: {shown} rows. "
+        f"LENGTH lists the pieces likely still in the shop - *starred* ones "
+        f"are estimates from a batch that is not processed yet.")
 
 
 def _say_nest_next(log):
@@ -1508,13 +1738,13 @@ def _say_nest_next(log):
 
 
 def _run_step_two(params, settings, log, batch_no, batch_path, root_922,
-                  progress_callback, cancel_event, options=None,
-                  after_step_one=False) -> bool:
+                  progress_callback, cancel_event, options=None) -> bool:
     """Step 2 and what the run says about it. False = the user backed out.
 
-    No 1Ds yet is the normal end of a batch's first run, so behind step 1 it
-    is a skip. With step 2 alone it is the whole run failing to do what was
-    asked, so that one stops with an error.
+    Step 2 is its own run (v1.21.0), so no 1Ds is the whole run failing to do
+    what was asked, and it stops with an error that says what is missing.
+    Until v1.21.0 step 2 could ride behind step 1 in one run, where no 1Ds
+    was the normal end of a batch's first run and only skipped.
     """
     log("Step 2: the production run binders")
     done = _step_two(params, settings, log, batch_no, batch_path,
@@ -1522,18 +1752,12 @@ def _run_step_two(params, settings, log, batch_no, batch_path, root_922,
     if cancel_event.is_set():
         return False
     if done is None:
-        if not after_step_one:
-            raise sdk.UserFacingError(
-                f"There are no 1Ds for batch {batch_no} in its "
-                f"{PACKETS_SUBFOLDER} folder.",
-                "Nest the materials and save one PDF per packet in that "
-                "folder, named after it (1.1.pdf, SAW.2.pdf). Then run this "
-                "again.")
-        log(f"Step 2 skipped: there are no 1Ds in the {PACKETS_SUBFOLDER} "
-            f"folder yet.")
-        _say_nest_next(log)
-        progress_callback(100)
-        return True
+        raise sdk.UserFacingError(
+            f"There are no 1Ds for batch {batch_no} in its "
+            f"{PACKETS_SUBFOLDER} folder.",
+            "Nest the materials and save one PDF per packet in that "
+            "folder, named after it (1.1.pdf, SAW.2.pdf). Then run this "
+            "again.")
     run_dir, written, marked, total = done
     log(f"{marked} of {total} packet(s) have a marked-up 1D, "
         f"{len(written)} binder(s) built")
@@ -1559,9 +1783,10 @@ def _run_step_two(params, settings, log, batch_no, batch_path, root_922,
 
 
 def _step_one(params, log, batch_no, batch_path, root_922, progress_callback,
-              cancel_event, do_list, do_packets, more_to_come=False):
-    """Step 1: read every tube's length, then the cutting list workbook and
-    the packet drawings - whichever of the two were ticked - and the report.
+              cancel_event, do_list, do_packets, do_tracker=False):
+    """Step 1: the batch's sheet in the Material Use Tracker, then every
+    tube's length, the cutting list workbook and the packet drawings -
+    whichever were ticked - and the report.
 
     The lengths are read either way: the packet drawings need them to know
     which prints belong in the Problem Drawings binder, and the report is
@@ -1574,6 +1799,13 @@ def _step_one(params, log, batch_no, batch_path, root_922, progress_callback,
         raise sdk.UserFacingError(
             f"Batch {batch_no}'s organizer lists no tubes.",
             "Check the PO Info Drop sheet has the batch's orders pasted in.")
+    if do_tracker:
+        _make_tracker_sheet(params, log, root_922, batch_no, tubes, pallet_map)
+    if not (do_list or do_packets):
+        log("Cutting list and packet drawings not selected - nothing else "
+            "to build.")
+        progress_callback(100)
+        return
     progress_callback(12)
 
     # hydrate the shop prints while we group the tubes (Hard Rule 6)
@@ -1701,5 +1933,4 @@ def _step_one(params, log, batch_no, batch_path, root_922, progress_callback,
                     prefix="[REPORT]")
 
     # step 1 ends by saying what has to happen before step 2 can run
-    if not more_to_come:
-        _say_nest_next(log)
+    _say_nest_next(log)

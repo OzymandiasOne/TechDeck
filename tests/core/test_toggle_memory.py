@@ -232,3 +232,38 @@ def test_a_remember_false_group_is_never_saved(store):
     saved = sdk.load_toggle_memory("911_setup")
     assert "plate_batch" not in saved
     assert saved["teams_cards"]["enabled"] is True
+
+
+# ── either/or groups (sdk.exclusive_toggle_groups) ──────────────────────────
+
+EITHER_OR = [
+    {"key": "one", "label": "Step 1", "checked": True, "exclusive": "run",
+     "children": []},
+    {"key": "two", "label": "Step 2", "checked": True, "exclusive": "run",
+     "children": []},
+    {"key": "alone", "label": "No set", "checked": True, "children": []},
+]
+
+
+def test_only_the_first_checked_group_of_a_set_keeps_its_tick():
+    out = sdk.exclusive_toggle_groups(EITHER_OR)
+    assert [g["checked"] for g in out] == [True, False, True]
+    assert EITHER_OR[1]["checked"] is True, "pure - the input is not touched"
+
+
+def test_a_headless_run_gets_one_group_of_a_set():
+    """922 Production Packets v1.21.0: a scripted run must never run step 1
+    and step 2 together either."""
+    result = sdk.request_grouped_toggles({}, EITHER_OR)
+    assert result["one"]["enabled"] is True
+    assert result["two"]["enabled"] is False
+    assert result["alone"]["enabled"] is True
+
+
+def test_a_remembered_state_cannot_tick_both_groups_of_a_set(monkeypatch):
+    monkeypatch.setattr(sdk, "load_toggle_memory",
+                        lambda key: {"one": {"enabled": True},
+                                     "two": {"enabled": True}})
+    monkeypatch.setattr(sdk, "save_toggle_memory", lambda key, data: None)
+    result = sdk.request_grouped_toggles({}, EITHER_OR, remember_as="x")
+    assert [result[k]["enabled"] for k in ("one", "two")] == [True, False]

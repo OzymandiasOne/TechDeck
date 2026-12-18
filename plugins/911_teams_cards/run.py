@@ -8,7 +8,7 @@ It was always the odd stage out -- the only one that is not about the batch
 you are setting up, and the only one that needed no batch number -- so it now
 runs on its own.
 
-This module is the SINGLE HOME of everything that touches the EB 922 Schedule:
+This module is the SINGLE HOME of everything that touches the GDEB Schedule:
 the card work list, the card payload, the posted-card ledger, and the STATUS
 write-back. 911 Setup imports it (the same sibling-import pattern it already
 uses for 911_remove_ticket's cover-stamp helpers) both for its own optional
@@ -92,7 +92,7 @@ def _find_batch_list(batch_folder: Path, batch_number: str) -> Path:
 # Automate webhook -- the same "TechDeck never touches Planner directly"
 # pattern 922 Setup uses (flow recipe: docs/TEAMS_CARDS.md, flow #3).
 #
-# The work list is NOT the batch folder: it is the EB 922 Schedule's
+# The work list is NOT the batch folder: it is the GDEB Schedule's
 # "CURRENT PIPELINE" sheet, every row where DEPT. is 911 and STATUS is
 # "NEED TEAMS/SETUP". That makes the stage batch-independent -- it cards the
 # whole 911 queue, whichever batch each nest belongs to -- so it runs before
@@ -237,15 +237,15 @@ def _read_schedule_rows(params, template, log, cancel_event):
     stamps = _load_omit_stamp_helpers(log)
     if stamps is None:
         return [], ("The 911 Remove Ticket helpers could not be loaded, so the "
-                    "EB 922 Schedule's difficulty colours cannot be read and "
+                    "GDEB Schedule's difficulty colours cannot be read and "
                     "no Teams cards were created.")
 
     path = stamps._schedule_path(params)
     if path is None:
-        return [], ("The EB 922 Schedule workbook could not be found, so no "
+        return [], ("The GDEB Schedule workbook could not be found, so no "
                     "Teams cards were created. Check that the '922 QTDR "
                     "Production Packages' folder is synced, or set the "
-                    "'EB 922 Schedule' path in this plugin's Settings.")
+                    "'GDEB Schedule' path in this plugin's Settings.")
     log(f"Schedule      : {path}")
     try:
         wb = sdk.load_workbook_resilient(path, log=log, data_only=True)
@@ -489,7 +489,7 @@ def _record_posted_titles(titles, log) -> None:
 # ===========================================================================
 # Schedule status write-back (v1.9.0)
 # ===========================================================================
-# The EB 922 Schedule's STATUS column is a conveyor belt, and as of
+# The GDEB Schedule's STATUS column is a conveyor belt, and as of
 # 2026-08-10 TechDeck is what advances it (C.D.; until now the schedule was
 # read-only and every status was moved by hand):
 #
@@ -532,7 +532,7 @@ def _schedule_status_rows(params, template, log, cancel_event=None):
                                 "loaded, so the schedule could not be read")
     path = stamps._schedule_path(params)
     if path is None:
-        return None, None, [], "the EB 922 Schedule workbook could not be found"
+        return None, None, [], "the GDEB Schedule workbook could not be found"
     try:
         wb = sdk.load_workbook_resilient(path, log=log, data_only=True)
     except Exception as exc:
@@ -665,7 +665,7 @@ def _advance_schedule_status(params, template, log, pairs, from_statuses,
         problem, path, status_col, rows = str(exc), None, None, []
 
     if problem or not status_col:
-        log(f"\n  ! EB 922 Schedule STATUS not updated - "
+        log(f"\n  ! GDEB Schedule STATUS not updated - "
             f"{problem or 'no STATUS column found'}.")
         log(f"    Please set these to '{new_status}' by hand: "
             + ", ".join(sorted(f"{b} {n}" for b, n in wanted)))
@@ -681,7 +681,7 @@ def _advance_schedule_status(params, template, log, pairs, from_statuses,
     written, failure = _write_schedule_statuses(path, status_col, updates)
     if failure:
         log(f"\n  {'!' * 46}")
-        log(f"  ! Could not update the EB 922 Schedule - {failure}.")
+        log(f"  ! Could not update the GDEB Schedule - {failure}.")
         log(f"    Everything else finished normally. Please set these rows'")
         log(f"    STATUS to '{new_status}' by hand:")
         for excel_row, _st, label in updates:
@@ -689,7 +689,7 @@ def _advance_schedule_status(params, template, log, pairs, from_statuses,
         log(f"  {'!' * 46}")
         return [label for _r, _s, label in updates]
 
-    log(f"  EB 922 Schedule: {written} row(s) advanced to '{new_status}'.")
+    log(f"  GDEB Schedule: {written} row(s) advanced to '{new_status}'.")
     return []
 
 
@@ -737,7 +737,7 @@ def _choose_cards(params, cards, card_labels, card_rows, log):
         header="Select Nests to Card",
         root_label="All queued nests",
         noun="nest",
-        prompt_note=("Every nest waiting on the EB 922 Schedule is ticked. "
+        prompt_note=("Every nest waiting on the GDEB Schedule is ticked. "
                      "Untick any you do not want a card for yet - they stay "
                      "queued and are offered again next run."),
         run_button_text="Create Cards",
@@ -932,7 +932,7 @@ def _run_teams_cards(params: dict, progress_callback, cancel_event,
                if not r.get("difficulty")
                and any(r["nest"] in t for t in titles_being_posted)]
     if unrated:
-        warnings.append(f"No difficulty rating colour on the EB 922 Schedule "
+        warnings.append(f"No difficulty rating colour on the GDEB Schedule "
                         f"(CURRENT PIPELINE, column E) for {len(unrated)} "
                         f"nest(s), so their cards carry NO difficulty label: "
                         f"{', '.join(unrated[:15])}"
@@ -1043,7 +1043,7 @@ def run(params: dict, progress_callback, cancel_event: threading.Event):
     """
     TechDeck plugin entry point.
 
-    No prompts at all: the work list is the EB 922 Schedule's queue, so there
+    No prompts at all: the work list is the GDEB Schedule's queue, so there
     is nothing to pick and no batch to enter. Tick the app and it runs.
     """
     log = params.get("log", print)

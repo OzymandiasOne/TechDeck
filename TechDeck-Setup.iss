@@ -1,9 +1,9 @@
 ﻿; TechDeck Installer Script
-; Version 0.8.13 - NEW 911 Plate Times (plate cut times from nest packages, no batch list); 922 Production Packets step 2 finds the 1Ds itself; the Sentry Drone freeze; Award Review's Work Order column; the moon on the Fireworks background
+; Version 0.8.14 - 922 FormingFinder prints the Bent Plates list and holds back plates 1in or thicker; 922 Production Packets makes the tracker sheet and an Overview; FormingFinder and LST read the Pallet & Rod Organizer first; the 911 apps find the GDEB Schedule
 ; Requires Inno Setup 6.0 or later
 
 #define MyAppName "TechDeck"
-#define MyAppVersion "0.8.13"
+#define MyAppVersion "0.8.14"
 #define MyAppPublisher "Anthony Siebenmorgen"
 #define MyAppURL "https://github.com/OzymandiasOne/TechDeck"
 #define MyAppExeName "TechDeck.exe"

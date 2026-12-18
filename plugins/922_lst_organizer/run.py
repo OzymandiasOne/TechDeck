@@ -1,5 +1,5 @@
 """
-922 LST Organizer - v3.2.0
+922 LST Organizer - v3.4.0
 ==========================
 Gathers the tube-cutting `.lst` files for a 922 batch, files each one into its
 source-material folder, and writes ONE color-coded Excel report that reconciles
@@ -10,8 +10,8 @@ Why the rewrite (replaces the v15 lineage):
   suffixes (mainly SigmaNest's `_P_TubeN` export tag, plus `-STEP` and the odd
   duplicated `-4A_4A`). A file that failed the join dropped to "Uncategorized"
   AND made its PO part show up as a "missing standard tube" - the exact bug of
-  categorized-yet-missing files. Robust normalization + an order-folder-PO
-  fallback + a conservative suffix match now resolve all but genuinely
+  categorized-yet-missing files. Robust normalization + a conservative
+  suffix match now resolve all but genuinely
   ambiguous files (a foreign part, or a real letter conflict), which are moved
   to a `Needs Review` folder and listed on the report.
 - Output is now a single color-coded `.pdf` (reconciliation + attention + pull
@@ -39,6 +39,20 @@ v3.3.3 - a PO row whose DYPN disagrees with its own PPN (Batch 496: PPN
 H7658162-H3DR, DYPN H7658162-H3-4A) is also matched under PPN + item, the
 spelling the drawings use (sdk.ppn_dypn).
 
+v3.4.0 - the PO comes from the PALLET & ROD ORGANIZER first ('PO Info Drop'),
+falling back to the QF-QU-09 REV C. The organizer is the living document the
+batch is run from; the QF-QU-09 is a quote-time snapshot. On Batch 524 the
+QF-QU-09 still filed order BK623307 as R6511264-H15 - the drawings and the
+corrected organizer say H1 - so the old read counted the other order's saw-cut
+H15 tube as a missing laser tube. Built 2026-08-27 on a side branch and never
+shipped; re-done on this code 2026-12-14. With it:
+  - a multi-material part's TUBE row wins (sdk.tube_row_wins), never the last
+    row read - the two workbooks order those rows differently;
+  - only THIS batch's workbooks are candidates: nothing under REPEAT BATCHES,
+    no name carrying another batch's H{n};
+  - the order-folder workbook step is gone (see _resolve), and with it the
+    report's Extra section, which only that step could fill.
+
 Oversized tubes (>0.375" NOM) never have `.lst` files - they're only counted on
 the report so the target (standard tubes) reconciles cleanly.
 """
@@ -58,7 +72,7 @@ except ModuleNotFoundError:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
     from techdeck.core import plugin_sdk as sdk
 
-VERSION = "3.3.3"
+VERSION = "3.4.1"
 
 NEEDS_REVIEW_FOLDER = "Needs Review"
 
@@ -136,17 +150,30 @@ def _po_spelling(part: str, mapping) -> str:
     return getattr(mapping, "aliases", {}).get(part, part)
 
 
+# The batch's PO rows live in one of two workbooks with the same ORDER / DYPN /
+# SOURCE MATERIAL columns under a different sheet name: the Pallet & Rod
+# Organizer's 'PO Info Drop' (read first - see _po_candidates) and the
+# QF-QU-09 REV C's 'PO'. Their material-description sheets differ the same
+# way, and the organizer's serial column can read 'Material ID' / 'Material'.
+_PO_SHEET_NAMES = ("po info drop", "po")
+_MAT_SHEET_NAMES = ("source material info", "source material")
+_MAT_SERIAL_HEADERS = ("SOURCE MATERIAL", "MATERIAL ID", "MATERIAL")
+_MAT_DESC_HEADERS = ("PART DESCRIPTION", "SCRIBE DESCRIPTION")
+
+
 def _read_po(xlsx: Path, log=None) -> Tuple[Dict[str, Tuple[Optional[str], Optional[str]]],
                                             Dict[str, str]]:
-    """(dypn_map, serial_desc) from a QF-QU-09 workbook.
+    """(dypn_map, serial_desc) from a batch PO workbook - the Pallet & Rod
+    Organizer ('PO Info Drop') or the QF-QU-09 REV C ('PO').
        dypn_map:   normalized DYPN -> (order, source-material serial)
        serial_desc: serial -> material description."""
     wb = sdk.load_workbook_resilient(xlsx, read_only=True, data_only=True)
     try:
         smap = {s.strip().casefold(): s for s in wb.sheetnames}
-        if "po" not in smap:
-            raise ValueError("workbook has no 'PO' sheet")
-        po_ws = wb[smap["po"]]
+        po_name = next((smap[n] for n in _PO_SHEET_NAMES if n in smap), None)
+        if not po_name:
+            raise ValueError("workbook has no 'PO Info Drop' or 'PO' sheet")
+        po_ws = wb[po_name]
         hdr, cols = _scan_headers(po_ws, ["ORDER", "DYPN", "SOURCE MATERIAL"])
         dypn_map = _PoMap()
         respelled: List[Tuple[str, str]] = []
@@ -158,8 +185,13 @@ def _read_po(xlsx: Path, log=None) -> Tuple[Dict[str, Tuple[Optional[str], Optio
             key = _normalize_part(dypn)
             if key != dypn.upper():
                 respelled.append((dypn, key))
-            dypn_map[key] = (
-                _cell(row, cols["ORDER"]), _cell(row, cols["SOURCE MATERIAL"]))
+            # One DYPN spans several rows when the part takes several
+            # materials (a tube plus its mount plates); the TUBE row wins,
+            # never whichever row came last (sdk.tube_row_wins).
+            serial = _cell(row, cols["SOURCE MATERIAL"])
+            prev = dypn_map.get(key)
+            if prev is None or sdk.tube_row_wins(prev[1], serial):
+                dypn_map[key] = (_cell(row, cols["ORDER"]), serial)
             # Also file it under PPN + item: the drawings are named that way
             # even when the PO's DYPN column disagrees with its PPN column
             # (Batch 496: PPN H7658162-H3DR, DYPN H7658162-H3-4A).
@@ -182,60 +214,152 @@ def _read_po(xlsx: Path, log=None) -> Tuple[Dict[str, Tuple[Optional[str], Optio
                 f"before matching (e.g. {raw} -> {key}).")
 
         serial_desc: Dict[str, str] = {}
-        if "source material" in smap:
-            src = wb[smap["source material"]]
-            try:
-                shr, scols = _scan_headers(src, ["SOURCE MATERIAL", "PART DESCRIPTION"])
-                desc_col = scols["PART DESCRIPTION"]
-            except ValueError:
-                shr, scols = _scan_headers(src, ["SOURCE MATERIAL", "SCRIBE DESCRIPTION"])
-                desc_col = scols["SCRIBE DESCRIPTION"]
-            ser_col = scols["SOURCE MATERIAL"]
-            for row in src.iter_rows(min_row=shr + 1, values_only=True):
-                s, d = _cell(row, ser_col), _cell(row, desc_col)
-                if s and d:
-                    serial_desc.setdefault(s, d)
+        mat_name = next((smap[n] for n in _MAT_SHEET_NAMES if n in smap), None)
+        if mat_name:
+            src = wb[mat_name]
+            found = None
+            for ser_h in _MAT_SERIAL_HEADERS:
+                for desc_h in _MAT_DESC_HEADERS:
+                    try:
+                        shr, scols = _scan_headers(src, [ser_h, desc_h])
+                    except ValueError:
+                        continue
+                    found = (shr, scols[ser_h], scols[desc_h])
+                    break
+                if found:
+                    break
+            if not found:
+                if log:
+                    log(f"  WARNING: '{mat_name}' has no recognizable serial/"
+                        "description columns - material names will be blank.")
+            else:
+                shr, ser_col, desc_col = found
+                for row in src.iter_rows(min_row=shr + 1, values_only=True):
+                    s, d = _cell(row, ser_col), _cell(row, desc_col)
+                    if s and d:
+                        serial_desc.setdefault(s, d)
         return dypn_map, serial_desc
     finally:
         wb.close()
 
 
-def _has_po_sheet(p: Path) -> bool:
+def _has_po_sheet(p: Path, log=None) -> bool:
+    """Does this workbook carry PO rows? A locked or unreadable file answers
+    False, so the caller moves on to the next candidate - and says so, since
+    skipping the organizer means falling back to the older QF-QU-09."""
     try:
         wb = sdk.load_workbook_resilient(p, read_only=True)
-        ok = "po" in {s.strip().casefold() for s in wb.sheetnames}
+        names = {s.strip().casefold() for s in wb.sheetnames}
         wb.close()
-        return ok
-    except Exception:
+        return any(n in names for n in _PO_SHEET_NAMES)
+    except Exception as e:
+        if log:
+            log(f"  WARNING: could not open {p.name} ({e}) - trying the next "
+                "PO workbook.")
         return False
 
 
-def _find_master_po(batch_path: Path, batch_no: str) -> Optional[Path]:
-    """The batch's QF-QU-09 PO workbook in the Documentation folder. Prefers the
-    QF-QU file (the pallet/organizer workbook shares the `PO H{batch}` prefix but
-    has no PO sheet), and validates the PO sheet before returning."""
+_BATCH_TOKEN_RE = re.compile(r"\bH(\d{2,4})\b", re.I)
+
+
+def _belongs_to_batch(p: Path, batch_no: str) -> bool:
+    """Is this PO workbook THIS batch's?
+
+    The batch-wide search would otherwise reach REPEAT BATCHES, which holds
+    earlier batches' own PO workbooks - Batch 489 carries fourteen (H481,
+    H420, H417 ...). A batch whose own workbooks would not read then quietly
+    reconciled against another batch's tube list. Anything under REPEAT
+    BATCHES is out, and so is a name carrying another batch's `H{n}`.
+    """
+    if any(part.strip().casefold() == "repeat batches" for part in p.parts):
+        return False
+    tokens = {t.lstrip("0") for t in _BATCH_TOKEN_RE.findall(p.name)}
+    return not tokens or batch_no.lstrip("0") in tokens
+
+
+def _po_candidates(batch_path: Path, batch_no: str, cancel_event=None,
+                   log=None):
+    """This batch's PO workbooks, best first, found lazily.
+
+    The Pallet & Rod Organizer leads: it is the living document the batch is
+    run from, so it carries the alterations and added pieces the QF-QU-09 REV
+    C - a quote-time snapshot - never gets (Batch 489: 59 tubes on the
+    organizer, 57 on the QF-QU-09). The QF-QU-09 stays as the fallback, which
+    also covers the organizer being unreadable. The batch-wide search only
+    runs when the Documentation folder has nothing usable.
+    """
     doc = batch_path / f"Batch {batch_no} - Documentation"
-    searches = []
-    if sdk.exists(doc):
-        searches += [doc.glob(f"*H{batch_no}*QF*QU*.xlsx"), doc.glob("*QF*QU*.xlsx"),
-                     doc.glob(f"PO H{batch_no}*.xlsx"), doc.glob("*.xlsx")]
-    searches.append(batch_path.rglob("*QF*QU*.xlsx"))
+
+    def _searches():
+        if sdk.exists(doc):
+            yield doc.glob(f"PO H{batch_no}*Pallet*Rod*Organizer*.xlsx")
+            yield doc.glob("*Pallet*Rod*Organizer*.xlsx")
+            yield doc.glob(f"*H{batch_no}*QF*QU*.xlsx")
+            yield doc.glob("*QF*QU*.xlsx")
+            yield doc.glob(f"PO H{batch_no}*.xlsx")
+            yield doc.glob("*.xlsx")
+        yield batch_path.rglob("*Pallet*Rod*Organizer*.xlsx")
+        yield batch_path.rglob("*QF*QU*.xlsx")
+
+    def _listed(it):
+        out = []
+        for p in it:                    # the batch-wide walk can run a while
+            if cancel_event is not None:
+                sdk.raise_if_cancelled(cancel_event)
+            out.append(p)
+        return sorted(out)
+
     seen: set = set()
-    for it in searches:
-        for p in sorted(it):
-            low = p.name.lower()
-            if p in seen or low.startswith("~$") or "pallet" in low or "organizer" in low:
+    for it in _searches():
+        for p in _listed(it):
+            if p in seen or p.name.lower().startswith("~$"):
                 continue
             seen.add(p)
-            if _has_po_sheet(p):
-                return p
-    return None
+            if _belongs_to_batch(p, batch_no) and _has_po_sheet(p, log):
+                yield p
 
 
-def _find_order_po(order_dir: Path) -> Optional[Path]:
-    """An order folder's own QF-QU workbook (e.g. `R6513463-H9DR.xlsx`)."""
-    hits = sorted(p for p in order_dir.glob("*.xlsx") if not p.name.startswith("~$"))
-    return hits[0] if hits else None
+def _is_organizer(p: Path) -> bool:
+    low = p.name.casefold()
+    return "pallet" in low and "organizer" in low
+
+
+def _read_batch_po(batch_path: Path, batch_no: str, log, cancel_event=None):
+    """(path, dypn_map, serial_desc) off the first of this batch's PO
+    workbooks that reads - the organizer, else the QF-QU-09. A workbook that
+    will not read is logged and the next one is tried."""
+    tried = 0
+    for cand in _po_candidates(batch_path, batch_no, cancel_event, log):
+        tried += 1
+        log(f"Reading PO: {cand.name}...")
+        try:
+            dypn_map, serial_desc = _read_po(cand, log)
+        except Exception as e:
+            log(f"  WARNING: could not read {cand.name} - {e}")
+            continue
+        # An organizer whose PO Info Drop has its headers but nothing pasted
+        # yet reads fine and gives NO rows: used, it sends every .lst to Needs
+        # Review and reports nothing missing. Same rule as FormingFinder's
+        # _PoSources: a workbook with no rows is skipped (code review, 0.8.14).
+        if not dypn_map:
+            log(f"  {cand.name} has no PO rows yet - trying the next one")
+            continue
+        if not _is_organizer(cand):
+            log("  NOTE: this is not the Pallet & Rod Organizer, so parts "
+                "added after the quote may be missing from it.")
+        return cand, dypn_map, serial_desc
+    if not tried:
+        raise sdk.UserFacingError(
+            f"Batch {batch_no} has no PO workbook in its Documentation folder.",
+            f"Put the 'PO H{batch_no} Pallet & Rod Organizer' (or the "
+            f"'PO H{batch_no} QF-QU-09 REV C') in 'Batch {batch_no} - "
+            "Documentation', then run this again.")
+    raise sdk.UserFacingError(
+        f"Found {tried} PO workbook(s) for batch {batch_no}, but none of them "
+        "would read or had any PO rows.",
+        "The console says why for each one. Check its PO Info Drop (or PO) "
+        "sheet still has its ORDER / DYPN / SOURCE MATERIAL headers, and that "
+        "the PO rows have been pasted in.")
 
 
 # ── resolution ──────────────────────────────────────────────────────────────
@@ -252,7 +376,7 @@ class Pulled:
         self.serial = serial      # source-material serial
         self.desc = desc          # material description
         self.tube = tube          # 'standard' | 'oversized' | None
-        self.how = how            # 'exact' | 'order-po' | 'suffix' | None(review)
+        self.how = how            # 'exact' | 'suffix' | None(review)
         self.reason = reason      # why it needs review, when how is None
 
     @property
@@ -287,11 +411,20 @@ def _material_label(serial: Optional[str], serial_desc: Dict[str, str]) -> str:
 
 
 def _resolve(files: List[Tuple[str, Path]], master_map, serial_desc,
-             batch_path: Path, log) -> Tuple[List[Pulled], Dict[str, Tuple], Dict[str, str]]:
+             log) -> Tuple[List[Pulled], Dict[str, Tuple], Dict[str, str]]:
     """Resolve every gathered file to a material. Returns (pulled, expected_tubes,
     serial_desc) where expected_tubes maps PO DYPN -> (order, serial, class) for
-    every tube in the master PO (the target list)."""
-    order_cache: Dict[str, Dict] = {}
+    every tube in the batch PO (the target list).
+
+    There is no order-folder step any more (v3.4.0). It read the `.xlsx` in a
+    file's order folder when the batch PO had no row for it, but that workbook
+    is a copy of the WHOLE batch PO from the day the folder was made, so it
+    goes stale and can still list rows deleted on purpose (922 FormingFinder
+    v1.6.0, Batch 499). With the Pallet & Rod Organizer read first it caught
+    nothing on batches 520-530; its one catch under the old QF-QU-09-first
+    read (Batch 522) is on the organizer. A file the batch PO does not know is
+    left for review, which is the honest answer.
+    """
 
     def _lookup(part, mapping):
         hit = mapping.get(part)
@@ -306,33 +439,16 @@ def _resolve(files: List[Tuple[str, Path]], master_map, serial_desc,
     for order_name, src in files:
         part = _po_spelling(_normalize_part(src.stem), master_map)
         hit = _lookup(part, master_map)
-        how = "exact"
-        if not hit:
-            # order-folder PO fallback (the master PO can be an incomplete snapshot)
-            if order_name not in order_cache:
-                po = _find_order_po(batch_path / order_name)
-                omap, odesc = ({}, {})
-                if po:
-                    try:
-                        omap, odesc = _read_po(po, log)
-                    except Exception as e:
-                        log(f"  WARNING: could not read order PO {po.name}: {e}")
-                order_cache[order_name] = omap
-                for k, v in odesc.items():
-                    serial_desc.setdefault(k, v)
-            part = _po_spelling(part, order_cache[order_name])
-            hit = _lookup(part, order_cache[order_name])
-            how = "order-po"
         if hit:
             order, serial = hit
             serial = serial or None
             desc = serial_desc.get(serial) if serial else None
             results.append(Pulled(src, order_name, part, serial, desc,
-                                  sdk.tube_class(serial), how))
+                                  sdk.tube_class(serial), "exact"))
         else:
             deferred.append(Pulled(src, order_name, part))
 
-    # Expected tubes = every tube DYPN in the master PO (the target).
+    # Expected tubes = every tube DYPN in the batch PO (the target).
     expected: Dict[str, Tuple] = {}
     for dypn, (order, serial) in master_map.items():
         serial = str(serial).strip() if serial else None
@@ -370,7 +486,7 @@ def _resolve(files: List[Tuple[str, Path]], master_map, serial_desc,
                 pf.reason = ("ambiguous - could be any of "
                              f"{', '.join(variants)}")
             elif not same_ppn:
-                pf.reason = "part not found in this batch's PO (foreign / repeat?)"
+                pf.reason = "not on this batch's PO (foreign / repeat, or a missing line?)"
             else:
                 pf.reason = ("no matching tube for this piece number (PO has "
                              f"{', '.join(same_ppn)})")
@@ -388,7 +504,6 @@ _C_BAND, _C_WHITE, _C_GREY, _C_INK = _RC["band"], _RC["white"], _RC["grey"], _RC
 _C_MISS_BG, _C_MISS_TX = _RC["miss_bg"], _RC["miss_tx"]
 _C_REV_BG, _C_REV_TX = _RC["rev_bg"], _RC["rev_tx"]
 _C_OK_BG, _C_OK_TX = _RC["ok_bg"], _RC["ok_tx"]
-_C_EXTRA_BG, _C_EXTRA_TX = _RC["extra_bg"], _RC["extra_tx"]
 _C_TGT_BG, _C_GRP_BG, _C_ZEBRA = _RC["target_bg"], _RC["group_bg"], _RC["zebra"]
 _Pdf = sdk.ReportPdf
 
@@ -405,9 +520,6 @@ def _write_report(path: Path, batch_no: str, master_po: Optional[Path],
     covered = {p.part for p in resolved}
     missing = sorted((d, v) for d, v in expected.items()
                      if v[2] == "standard" and d not in covered)
-    # "Extra" = a filed tube whose DYPN is NOT in the batch master PO (found via
-    # the order-folder workbook, so the batch PO is missing that line).
-    extra = [p for p in resolved if p.tube and p.part not in expected]
 
     d = _Pdf()
     d.text(f"922 LST Organizer  -  Batch {batch_no}", size=17, bold=True, color=_C_BAND)
@@ -425,7 +537,6 @@ def _write_report(path: Path, batch_no: str, master_po: Optional[Path],
         (".lst files found & filed", len(resolved), None),
         (f"Standard tubes accounted for", f"{std_covered} / {std_total}",
          _C_OK_BG if std_covered >= std_total else None),
-        ("EXTRA (filed, not in batch PO)", len(extra), _C_EXTRA_BG if extra else _C_OK_BG),
         ("MISSING standard tubes", len(missing), _C_MISS_BG if missing else _C_OK_BG),
         ("Needs review", len(review), _C_REV_BG if review else _C_OK_BG),
     ]
@@ -439,8 +550,6 @@ def _write_report(path: Path, batch_no: str, master_po: Optional[Path],
         flags.append(f"{len(missing)} missing")
     if review:
         flags.append(f"{len(review)} need review")
-    if extra:
-        flags.append(f"{len(extra)} extra (not in batch PO)")
     if not flags:
         d.text("All target tubes accounted for.", size=10, bold=True, color=_C_OK_TX)
     else:
@@ -469,24 +578,10 @@ def _write_report(path: Path, batch_no: str, master_po: Optional[Path],
                   size=8, h=14, fill=_C_REV_BG, tcolor=_C_REV_TX)
         d.gap(10)
 
-    # extra (filed, not in the batch PO)
-    if extra:
-        d.text("EXTRA - FILED BUT NOT IN THIS BATCH'S PO", size=11, bold=True, color=_C_EXTRA_TX)
-        d.text("Found via the order folder's own workbook. Verify the batch PO isn't "
-               "missing these lines.", size=8, color=_C_GREY)
-        d.row(["File", "Order", "Part", "Material"],
-              [140, 84, 110, 194], size=8.5, h=16, bold=True, fill=_C_BAND, tcolor=_C_WHITE)
-        for p in extra:
-            mat = f"{p.desc} ({p.serial})" if p.desc else (p.serial or "")
-            d.row([p.src.name, _order_num(p.order), p.part, mat], [140, 84, 110, 194],
-                  size=8, h=14, fill=_C_EXTRA_BG, tcolor=_C_EXTRA_TX)
-        d.gap(10)
-
     # pull list by material
     d.text("PULL LIST BY MATERIAL", size=11, bold=True, color=_C_BAND)
-    d.text("via:  exact = the PO DYPN matched the filename   |   order-po = matched via "
-           "the order folder's own workbook   |   suffix = same piece, different "
-           "revision letter", size=7.5, color=_C_GREY)
+    d.text("via:  exact = the PO DYPN matched the filename   |   suffix = same piece, "
+           "different revision letter", size=7.5, color=_C_GREY)
     groups: Dict[Tuple[str, str], List[Pulled]] = defaultdict(list)
     for p in resolved:
         groups[(p.desc or "(unknown)", p.serial or "")].append(p)
@@ -595,20 +690,15 @@ def run(params: dict, progress_callback, cancel_event) -> None:
         log("Cancelled."); return
 
     # ── Phase 2: PO ──
-    master_po = _find_master_po(batch_path, batch_no)
-    if not master_po:
-        raise RuntimeError(
-            "Master PO workbook (PO H{batch} QF-QU-09) not found in the batch's "
-            "Documentation folder.".replace("{batch}", batch_no))
-    log(f"Reading PO: {master_po.name}...")
-    master_map, serial_desc = _read_po(master_po, log)
+    master_po, master_map, serial_desc = _read_batch_po(
+        batch_path, batch_no, log, cancel_event)
     log(f"  {len(master_map)} DYPN rows, {len(serial_desc)} material descriptions.")
     progress_callback(55)
 
     # ── Phase 3: resolve ──
     log("Matching files to materials...")
     pulled, expected, serial_desc = _resolve(
-        gathered, master_map, serial_desc, batch_path, log)
+        gathered, master_map, serial_desc, log)
     resolved = [p for p in pulled if p.resolved]
     review = [p for p in pulled if not p.resolved]
     progress_callback(75)
@@ -645,7 +735,6 @@ def run(params: dict, progress_callback, cancel_event) -> None:
     covered = {p.part for p in resolved}
     missing = [d for d, v in expected.items()
                if v[2] == "standard" and d not in covered]
-    extra = [p for p in resolved if p.tube and p.part not in expected]
     by_letter = [p for p in resolved if p.how == "suffix"]
     log("=" * 60)
     log(f"922 LST Organizer - Batch {batch_no}")
@@ -653,7 +742,6 @@ def run(params: dict, progress_callback, cancel_event) -> None:
     log(f"  Oversized (no .lst):          {over_total}")
     log(f"  Target (standard tubes):      {std_total}")
     log(f"  Files found & filed:          {len(resolved)}")
-    log(f"  Extra (not in batch PO):      {len(extra)}")
     log(f"  Missing standard tubes:       {len(missing)}")
     log(f"  Needs review:                 {len(review)}")
     log("=" * 60)
@@ -665,7 +753,7 @@ def run(params: dict, progress_callback, cancel_event) -> None:
         for p in by_letter:
             log(f"  - PO {p.part}  <-  {p.src.name}")
 
-    if missing or review or extra:
+    if missing or review:
         lines = []
         if missing:
             lines.append(f"{len(missing)} standard tube(s) missing:")
@@ -676,10 +764,6 @@ def run(params: dict, progress_callback, cancel_event) -> None:
         if review:
             lines.append(f"\n{len(review)} file(s) need review (moved to '{NEEDS_REVIEW_FOLDER}'):")
             lines += [f"  - {p.src.name}: {p.reason}" for p in review[:12]]
-        if extra:
-            lines.append(f"\n{len(extra)} extra file(s) filed but NOT in the batch PO "
-                         "(verify the PO isn't missing a line):")
-            lines += [f"  - {p.src.name}  [{_order_num(p.order)}]  = {p.part}" for p in extra[:12]]
         sdk.show_warning(params, f"922 LST - Batch {batch_no}", "\n".join(lines))
 
     # The run ends on a clickable line that opens the report (v3.3.2).

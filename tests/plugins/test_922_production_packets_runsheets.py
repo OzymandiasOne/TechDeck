@@ -284,10 +284,12 @@ def test_the_note_heading_wears_the_pallet_colour_too(rs, tmp_path):
     in pallet 1's green on every cover. It now matches the banner - gold on
     pallet 2, blue on pallet 3 - and pallet 1 keeps the template's own green.
     The SAW template paints it with the lighter 40% tint, so its swap lands on
-    the same lighter rung."""
+    the same lighter rung. Pallet 2's 7000-page gold is a few shades darker
+    than the full-strength FFC000 since v1.20.1 (Carrie, 2026-12-08: the
+    yellow font was hard to read)."""
     listing = [("BM338238", "6.0 X 6.0 X 0.50 NOM")]
     materials = ["HSS 6.0 X 6.0 X 0.50 NOM (SAW CUT)"]
-    for pallet, colour in (("1", "70AD47"), ("2", "FFC000"), ("3", "5B9BD5")):
+    for pallet, colour in (("1", "70AD47"), ("2", "BF8F00"), ("3", "5B9BD5")):
         dest = tmp_path / f"n{pallet}.docx"
         rs.fill_docx(PDIR / "templates" / rs.TEMPLATE_LASER, dest, 513,
                      f"PALLET {pallet}", listing, materials, [], pallet=pallet)

@@ -310,7 +310,11 @@ DEFAULT_FILLS = PALLET_FILLS["1"]              # a pallet 4 has never happened
 # tints of the SAME stock colours, so each template shade maps to the same
 # rung of the pallet's own family. Pallet 1 already IS the template's green,
 # so it has no entry and that template text is left exactly as Carrie set it.
-NOTE_HEAD_COLORS = {"70AD47": {"2": "FFC000", "3": "5B9BD5"},
+# Pallet 2's 7000-page gold is Excel's "Gold, Darker 25%" (BF8F00), not the
+# full-strength FFC000: Carrie, 2026-12-08, "THE YELLOW FONT IN THE 'PALLET 2'
+# PDF ... CAN YOU MAKE IT A FEW SHADES DARKER?" (v1.20.1). The SAW page's
+# lighter FFD966 was not part of the ask and is unchanged.
+NOTE_HEAD_COLORS = {"70AD47": {"2": "BF8F00", "3": "5B9BD5"},
                     "A8D08D": {"2": "FFD966", "3": "9DC3E6"}}
 FILL_SAW_ORDER = "FFFF00" # an ORDER using a saw cut material - yellow
 FILL_SAW_MAT = "D9D9D9"   # that material's NAME cell in MATERIAL REQUIRED - grey
@@ -663,6 +667,9 @@ def safe_name(name):
 
 RUN_FOLDER = "Production Run"
 PACKET_RE = re.compile(r"^(SAW\.\d+|\d+\.\d+)_(.+)$")
+# The cover page step 1 puts in front of the packet sheets (v1.20.0). It is
+# not a packet, so step 2 passes over it.
+OVERVIEW_SHEET = "Overview"
 
 
 def read_cutting_list(path: Path, log):
@@ -671,7 +678,9 @@ def read_cutting_list(path: Path, log):
     Step 2 does not re-read the drawings or re-derive the groups: step 1
     already wrote one sheet per packet, named after that packet, with the
     source material number in A1 and the organizer's wording in A2. That is
-    everything step 2 needs to tie a 1D to a tracker row.
+    everything step 2 needs to tie a 1D to a tracker row. The Overview
+    sheet in front of them is skipped; a cutting list made before it existed
+    simply has none.
     """
     if not sdk.is_file(path):
         raise sdk.UserFacingError(
@@ -683,8 +692,10 @@ def read_cutting_list(path: Path, log):
     try:
         out = {}
         for name in sdk.visible_sheetnames(wb):
-            ws = wb[name]
             packet = str(name).strip().upper()
+            if packet == OVERVIEW_SHEET.upper():
+                continue
+            ws = wb[name]
             out[packet] = {
                 "serial": str(ws["A1"].value or "").split(".")[0].strip(),
                 "material": str(ws["A2"].value or "").strip(),

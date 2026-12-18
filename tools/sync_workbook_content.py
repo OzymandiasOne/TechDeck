@@ -471,6 +471,25 @@ VERSION_RENAMES = {
 
 # ---- VERSION HISTORY  (version, date, type, deliverables, tools) ------------
 VERSION_ROWS = [
+    ("Beta 0.8.14", "Dec 18, 2026", "Feature",
+     "A floor-feedback release for 922 production paperwork. Forming: the "
+     "bent plate list now prints itself, keeps its quality note, and reads "
+     "each part's material from the batch's living organizer workbook "
+     "first, falling back to the quote-time purchase order. A plate 1 inch "
+     "or thicker that a purchase order marks for bending (the shop forms "
+     "plate under 1 inch) now goes to a problem drawings file, stays on the "
+     "list marked ERROR in red, and kitting no longer tags it as formed. "
+     "Production packets: the batch's material tracker sheet is built "
+     "automatically, the cutting list opens on an overview sheet, problem "
+     "drawings name the sheet they belong to, and the two steps can no "
+     "longer be run together. The laser-tube organizer reads the organizer "
+     "workbook first too. Customer drawing analysis now reads mirrored "
+     "arcs and curved edges, so those part outlines close. Reliability: "
+     "three 911 tools find the planning schedule under its new name again, "
+     "and no tool reads whichever spreadsheet tab happened to be left open.",
+     "922 FormingFinder, 922 Kitting, 922 Production Packets, 922 LST "
+     "Organizer, Customer DXF Analysis, 911 Setup, 911 Teams Cards, 911 "
+     "Remove Ticket"),
     ("Beta 0.8.13", "Dec 10, 2026", "Feature",
      "A floor-feedback release. New tool: 911 Plate Times gives the plate "
      "cut time for every nest in a job or quote folder straight from the "
@@ -1650,6 +1669,9 @@ GANTT_ROWS = [
     ("SECTION", "902 QTDR WORKFLOW"),
     ("902 DXF Prep", GANTT_DONE, 1, "2026-06", "2026-07"),
     ("902 Batch Validator", GANTT_DONE, 1, "2026-09", "2026-09"),
+    # Scott's Auburn pricing ask; v1 built 2026-12-18, go-live Jan 11 2027.
+    # Waiting on Tim (powder coat + weld) and Chris (blank Rev E, side-by-side).
+    ("902 Estimator (Auburn Pricing)", GANTT_DEV, 0.6, "2026-12", "2027-01"),
     ("902 Documentation & Paperwork Rebuild (Automation Prep)",
      GANTT_DEV, 0.6, "2026-08", "2026-10"),
     ("902 Setup App Suite (Mirrors 911/922 Toolchains)",
@@ -2472,4 +2494,15 @@ GANTT_NOTES = [
      "itself; the guided file selection freeze is removed.",
      "Live to the team. A pre-release code review found nine issues; eight "
      "were fixed before the build. 2,993 automated tests green."),
+    ("2026-12-18", "TechDeck v0.8.14 Release", "Milestone",
+     "Release cut and pushed live: forming holds back plate 1 inch or "
+     "thicker and prints its own list; production packets build the "
+     "material tracker sheet and an overview; forming and the laser-tube "
+     "organizer read the living organizer workbook first; three 911 tools "
+     "find the renamed planning schedule. The new pricing estimator was "
+     "held back for a later release.",
+     "Live to the team. The release check found a schedule fix written in "
+     "September that had never shipped; it went out in this release. A "
+     "pre-release code review found five issues; all five were fixed before "
+     "the build. 3,193 automated tests green."),
 ]

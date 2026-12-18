@@ -28,7 +28,7 @@ def rt():
     return mod
 
 
-# Real clrScheme from EB 922 Schedule.xlsx (accent6 = 4EA72E).
+# Real clrScheme from GDEB Schedule.xlsx (accent6 = 4EA72E).
 THEME_XML = """<a:theme><a:themeElements><a:clrScheme name="x">
 <a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>
 <a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>
