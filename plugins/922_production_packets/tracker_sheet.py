@@ -292,8 +292,17 @@ def backup(tracker: Path, batch_no, log) -> Path:
     stamp = time.strftime("%Y-%m-%d %H%M%S")
     dest = folder / f"{tracker.stem} - before batch {batch_no} - {stamp}.xlsx"
     sdk.copy_resilient(tracker, dest, log)
-    old = sorted(sdk.files_in(folder, ".xlsx"))
-    for stale in old[:-BACKUPS_KEPT]:
+    # Oldest first by WHEN they were made, never by name: the name starts with
+    # the batch, so a lower batch made today sorted first and the copy just
+    # taken was deleted before the write it protects (code review, 0.8.14).
+    def _made(p):
+        try:
+            return os.path.getmtime(sdk.long_path(p))
+        except OSError:
+            return 0.0
+    old = sorted((p for p in sdk.files_in(folder, ".xlsx")
+                  if Path(p).name != dest.name), key=_made)
+    for stale in old[:max(0, len(old) - (BACKUPS_KEPT - 1))]:
         try:
             os.remove(sdk.long_path(stale))
         except OSError:

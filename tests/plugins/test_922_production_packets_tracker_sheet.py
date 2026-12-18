@@ -306,6 +306,57 @@ def test_no_tracker_is_a_warning(run_mod, tmp_path, writes):
     assert params["run_outcome"]["status"] == run_mod.sdk.RUN_OUTCOME_WARNING
 
 
+# Code review, 0.8.14: this WRITES a shared workbook, so a copy beside the
+# real tracker must never be picked, and the backup just taken must survive.
+
+def test_a_copy_beside_the_tracker_is_never_written(run_mod, tmp_path, writes,
+                                                     monkeypatch):
+    _tracker(tmp_path, "520", "521")
+    folder = tmp_path / "2 - Planning"
+    real = folder / "EB 922 Material Use Tracker.xlsx"
+    (folder / "EB 922 Material Use Tracker - Copy.xlsx").write_bytes(
+        real.read_bytes())
+    seen = []
+    monkeypatch.setattr(run_mod.ts, "backup",
+                        lambda tracker, batch, log: seen.append(tracker) or tracker)
+    run_mod._make_tracker_sheet({}, lambda *_a: None, tmp_path, "522", TUBES,
+                                _pallets(run_mod))
+    assert seen == [real]
+
+
+def test_two_trackers_and_neither_usual_is_a_warning(run_mod, tmp_path, writes):
+    _tracker(tmp_path, "521")
+    folder = tmp_path / "2 - Planning"
+    real = folder / "EB 922 Material Use Tracker.xlsx"
+    real.rename(folder / "EB 922 Material Use Tracker-LAPTOP.xlsx")
+    (folder / "EB 922 Material Use Tracker - Copy.xlsx").write_bytes(
+        (folder / "EB 922 Material Use Tracker-LAPTOP.xlsx").read_bytes())
+    params = {}
+    run_mod._make_tracker_sheet(params, lambda *_a: None, tmp_path, "522",
+                                TUBES, _pallets(run_mod))
+    assert writes == []
+    assert params["run_outcome"]["status"] == run_mod.sdk.RUN_OUTCOME_WARNING
+
+
+def test_the_backup_just_taken_is_never_pruned(ts, tmp_path, monkeypatch):
+    import os, time
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    folder = tmp_path / "TechDeck" / "backups" / "material use tracker"
+    folder.mkdir(parents=True)
+    then = time.time() - 3600
+    for n in range(525, 525 + ts.BACKUPS_KEPT):     # ten later batches, older files
+        p = folder / f"EB 922 Material Use Tracker - before batch {n} - x.xlsx"
+        p.write_bytes(b"x")
+        os.utime(p, (then + n, then + n))
+    tracker = tmp_path / "EB 922 Material Use Tracker.xlsx"
+    tracker.write_bytes(b"tracker")
+    dest = ts.backup(tracker, "524", lambda *_a: None)
+    left = sorted(p.name for p in folder.iterdir())
+    assert dest.exists()
+    assert len(left) == ts.BACKUPS_KEPT
+    assert "EB 922 Material Use Tracker - before batch 525 - x.xlsx" not in left
+
+
 def test_the_pallets_go_1_2_3_then_saw(run_mod):
     pallets = {
         "A": [{"pallet": "4", "idx": "", "order": 0, "text": "a", "saw": True}],

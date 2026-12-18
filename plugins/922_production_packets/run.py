@@ -90,6 +90,7 @@ PACKETS_FOLDER = "Production Packets"
 PACKETS_SUBFOLDER = "TechDeck Packets"   # our own folder; nothing to overwrite
 ORGANIZER_GLOB = "*Pallet & Rod Organizer*.xlsx"
 TRACKER_FOLDER = "2 - Planning"
+TRACKER_NAME = "EB 922 Material Use Tracker.xlsx"
 TRACKER_GLOB = "*Material Use Tracker*.xlsx"
 INFO_SHEET = "PO Info Drop"
 SAW_PALLET = "SAW"
@@ -1671,7 +1672,24 @@ def _make_tracker_sheet(params, log, root_922, batch_no, tubes, pallet_map):
         sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
                             "The tracker sheet was not made - no tracker found.")
         return
-    tracker = hits[0]
+    # This WRITES to a shared workbook, so it never guesses between files:
+    # the tracker by its own name, else the only one there. A copy or a
+    # OneDrive conflict file ('... - Copy', '...-LAPTOP') sorts before the
+    # real one, so hits[0] could have been the copy (code review, 0.8.14).
+    exact = [p for p in hits if p.name.casefold() == TRACKER_NAME.casefold()]
+    if exact:
+        tracker = exact[0]
+    elif len(hits) == 1:
+        tracker = hits[0]
+    else:
+        names = ", ".join(sorted(p.name for p in hits))
+        log(f"WARNING: {len(hits)} Material Use Trackers in "
+            f"'{TRACKER_FOLDER}' and none is named '{TRACKER_NAME}' ({names}) "
+            f"- the tracker sheet was not made")
+        sdk.set_run_outcome(params, sdk.RUN_OUTCOME_WARNING,
+                            "The tracker sheet was not made - more than one "
+                            "tracker, and none has the usual name.")
+        return
     log(f"Making the tracker sheet for batch {batch_no}...")
     try:
         wb = sdk.load_workbook_resilient(tracker, read_only=True,
