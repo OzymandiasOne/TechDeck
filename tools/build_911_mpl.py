@@ -2,7 +2,7 @@ r"""
 Build the 911 MASTER PARTS LIST (one-time bootstrap).
 =====================================================
 Compiles `911 MASTER PARTS LIST.xlsx` — the master catalog the 911 Batch
-Repeater (v3+) looks repeat parts up in — from the EB 922 Schedule workbook's
+Repeater (v3+) looks repeat parts up in — from the GDEB Schedule workbook's
 snapshot of completed nests.
 
 The schedule is ONLY used here, at compile time; the plugin never reads it.
@@ -23,7 +23,7 @@ and writes one MPL row per part folder:
 Usage:
   python tools/build_911_mpl.py [--schedule PATH] [--out PATH] [--dry-run]
 
-Defaults: schedule = ~/Downloads/EB 922 Schedule.xlsx, out = the REPEATER
+Defaults: schedule = ~/Downloads/GDEB Schedule.xlsx, out = the REPEATER
 folder under the auto-discovered 911 QTDR root.
 """
 
@@ -140,7 +140,7 @@ def write_mpl(rows: list[tuple], out_path: Path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("--schedule",
-                    default=str(Path.home() / "Downloads" / "EB 922 Schedule.xlsx"))
+                    default=str(Path.home() / "Downloads" / "GDEB Schedule.xlsx"))
     ap.add_argument("--out", default="",
                     help=f"Output xlsx (default: REPEATER folder \\ {MPL_FILENAME})")
     ap.add_argument("--dry-run", action="store_true")

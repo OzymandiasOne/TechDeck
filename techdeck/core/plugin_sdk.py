@@ -362,6 +362,46 @@ def resolve_forecast_dir(override: str = "") -> Optional[Path]:
     return _resolve_root(override, "Forecast and Inventory Reports")
 
 
+# The 922 planning schedule workbook. Renamed "EB 922 Schedule.xlsx" ->
+# "GDEB Schedule.xlsx" on 2026-09-01; the legacy name is still tried so a
+# machine whose OneDrive has not caught up (or an older archived copy) keeps
+# working. Names are tried IN ORDER, first hit wins.
+SCHEDULE_DIR_REL = ("922 QTDR Production Packages", "2 - Planning")
+SCHEDULE_FILENAMES = ("GDEB Schedule.xlsx", "EB 922 Schedule.xlsx")
+
+
+def resolve_922_schedule(override: str = "") -> Optional[Path]:
+    """The 922 planning schedule workbook ('GDEB Schedule.xlsx').
+
+    Resolution order:
+      1) A settings override that EXISTS wins outright.
+      2) An override that no longer exists (e.g. a path saved before the
+         2026-09-01 rename) is retried with each known filename in the SAME
+         folder, so a stale setting self-heals instead of the app reporting
+         "not found" to every user who ever set it.
+      3) Otherwise discover it under whichever Pilot Program root this machine
+         has, trying the current name before the legacy one.
+
+    Returns None if nothing exists. Never matches a "... copy.xlsx" sibling:
+    the filenames are matched exactly, never globbed.
+    """
+    override = (override or "").strip()
+    if override:
+        p = Path(override).expanduser()
+        if exists(p):
+            return p
+        for name in SCHEDULE_FILENAMES:                 # stale name, same folder
+            alt = p.parent / name
+            if exists(alt):
+                return alt
+    for root in pilot_program_roots():
+        for name in SCHEDULE_FILENAMES:
+            p = Path(root).joinpath(*SCHEDULE_DIR_REL, name)
+            if exists(p):
+                return p
+    return None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Batch number parsing / batch folder location
 # ─────────────────────────────────────────────────────────────────────────────

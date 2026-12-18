@@ -24,7 +24,7 @@ packet):
     "BATCH S036 - NEST 503884" line.
   - New DIFFICULTY label stamped into the Alternate Source Code cell:
     SIMPLE / MEDIUM / DIFFICULT, colour-coded, read from the
-    "EB 922 Schedule.xlsx" -> CURRENT PIPELINE sheet, where the rating is
+    "GDEB Schedule.xlsx" -> CURRENT PIPELINE sheet, where the rating is
     carried ONLY by the fill colour of column E (there is no text in it).
 
     The schedule tracks both departments, and column E is greyed out by
@@ -79,10 +79,11 @@ MATERIAL_FONTSIZE = 12
 BATCH_NEST_TEXT = "BATCH: {batch}\nNEST: {nest}"
 
 # ── Difficulty rating ───────────────────────────────────────────────────────
-# Source: EB 922 Schedule.xlsx -> "CURRENT PIPELINE". Column E ("RATING") holds
-# NO text - the rating is the cell's fill colour alone. Legend lives in H2:I5.
+# Source: GDEB Schedule.xlsx (formerly "EB 922 Schedule.xlsx", renamed
+# 2026-09-01) -> "CURRENT PIPELINE". Column E ("RATING") holds NO text - the
+# rating is the cell's fill colour alone. Legend lives in H2:I5. The workbook
+# is located by sdk.resolve_922_schedule (single home of both filenames).
 DIFFICULTY_SHEET = "CURRENT PIPELINE"
-DIFFICULTY_REL = Path("922 QTDR Production Packages") / "2 - Planning" / "EB 922 Schedule.xlsx"
 DIFFICULTY_FONTSIZE = 16
 
 # Legend fills, sampled from the live workbook 2026-07-31. Matching is
@@ -122,19 +123,13 @@ def _stamp_font():
 
 # ── Difficulty rating lookup ────────────────────────────────────────────────
 def _schedule_path(params) -> Path | None:
-    """The EB 922 Schedule workbook. Settings override wins; otherwise it is
-    discovered under whichever Pilot Program root this machine has (the base
-    name differs per install, so it is never hardcoded)."""
+    """The GDEB Schedule workbook (was "EB 922 Schedule.xlsx" before the
+    2026-09-01 rename). Delegates to sdk.resolve_922_schedule, which honours a
+    settings override, self-heals an override still pointing at the old
+    filename, and otherwise discovers it under whichever Pilot Program root
+    this machine has (the base name differs per install, never hardcoded)."""
     settings = (params or {}).get("settings") or {}
-    override = (settings.get("schedule_path") or "").strip()
-    if override:
-        p = Path(override)
-        return p if sdk.exists(p) else None
-    for root in sdk.pilot_program_roots():
-        p = Path(root) / DIFFICULTY_REL
-        if sdk.exists(p):
-            return p
-    return None
+    return sdk.resolve_922_schedule(settings.get("schedule_path") or "")
 
 
 # Excel's theme-colour index order. The XML lists dk1/lt1/dk2/lt2 but Excel
@@ -249,8 +244,12 @@ def _load_difficulty_map(params, log):
     """
     path = _schedule_path(params)
     if path is None:
-        return {}, ("The EB 922 Schedule workbook could not be found, so no "
+        return {}, ("The GDEB Schedule workbook could not be found, so no "
                     "difficulty labels were stamped.")
+    # Log which workbook won: a settings override saved before the 2026-09-01
+    # rename resolves to a DIFFERENT file than the one typed there, so the run
+    # log has to say which one was actually read.
+    log(f"  Schedule: {path}")
     try:
         wb = sdk.load_workbook_resilient(path, data_only=True)
     except Exception as exc:
@@ -1069,7 +1068,7 @@ def run(params: dict, progress_callback: callable, cancel_event: threading.Event
             shown = "\n".join(f"  - {n}" for n in unrated[:25])
             body = (f"{len(unrated)} of {total} packet(s) were stamped WITHOUT a "
                     f"difficulty label because the nest has no rating colour on "
-                    f"the EB 922 Schedule (CURRENT PIPELINE, column E), is marked "
+                    f"the GDEB Schedule (CURRENT PIPELINE, column E), is marked "
                     f"N/A, or is not listed:\n\n{shown}"
                     + ("\n  ..." if len(unrated) > 25 else "")
                     + "\n\nEverything else on those packets stamped normally.")
