@@ -438,6 +438,60 @@ def is_dypn(text) -> bool:
     return bool(DYPN_ID_RE.match(str(text or "").strip()))
 
 
+# DXF object coordinate systems (OCS) -- single home for every DXF reader.
+#
+# ARC, CIRCLE, LWPOLYLINE and 2D POLYLINE store their numbers in the entity's
+# OWN coordinate system, set by its extrusion vector (group codes 210/220/230,
+# default 0,0,1). A flat part exported "seen from below" carries (0,0,-1): its
+# X is mirrored and its arcs run the other way. Readers that ignored this put
+# arcs on the wrong side of the part -- EB's 902 flat patterns (2026-12-18):
+# 157 of 286 arcs/circles in batch 5002 were mirrored, so 23 of 39 outlines
+# never closed and every hole position on those parts was wrong. LINE and
+# POINT are always world coordinates and never go through these helpers.
+# Gate: tests/plugins/test_dxf_ocs.py (every DXF reader in plugins/).
+
+def dxf_ocs_sign(nx=0.0, ny=0.0, nz=1.0) -> int:
+    """Which way a 2D DXF entity faces, from its raw 210/220/230 values.
+
+    +1 = (0,0,1): the numbers are world plan-view coordinates as written.
+    -1 = (0,0,-1): mirrored -- run them through dxf_ocs_arc / dxf_ocs_vertex.
+     0 = tilted (or unreadable): not a flat plan-view entity; skip it and
+         report it, never draw it as if it were flat.
+    Missing codes take the DXF defaults (0, 0, 1).
+    """
+    try:
+        nx, ny, nz = float(nx), float(ny), float(nz)
+    except (TypeError, ValueError):
+        return 0
+    length = (nx * nx + ny * ny + nz * nz) ** 0.5
+    if length < 1e-12 or abs(nz) / length < 1.0 - 1e-9:
+        return 0
+    return 1 if nz > 0 else -1
+
+
+def dxf_ocs_arc(cx, cy, start_deg, end_deg, sign):
+    """An ARC/CIRCLE center + CCW start/end angles (degrees, as in the file),
+    between its OCS and the world plan view. `sign` = dxf_ocs_sign(...).
+
+    The mirror is its own inverse: pass world values back through with the
+    same sign to get the numbers to write INTO the file (a patching writer
+    must, or it writes world angles onto a mirrored arc). A CIRCLE has no
+    angles -- pass 0, 360 and use the center.
+    """
+    if sign >= 0:
+        return cx, cy, start_deg, end_deg
+    return -cx, cy, (180.0 - end_deg) % 360.0, (180.0 - start_deg) % 360.0
+
+
+def dxf_ocs_vertex(x, y, bulge, sign):
+    """A 2D polyline vertex (x, y, bulge) between OCS and world; its own
+    inverse, like dxf_ocs_arc. 3D polylines and meshes are world
+    coordinates already -- don't pass their vertices here."""
+    if sign >= 0:
+        return x, y, bulge
+    return -x, y, -bulge
+
+
 def load_sibling(plugin_id: str, anchor=None):
     """Import a sibling plugin's run.py as a module and return it.
 

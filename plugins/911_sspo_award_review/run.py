@@ -260,17 +260,23 @@ def _build_line(groups):
 def _build_arc(groups, full_circle=False):
     g = {}
     for code, val in groups:
-        if code in (8, 10, 20, 40, 50, 51):
+        if code in (8, 10, 20, 40, 50, 51, 210, 220, 230):
             g[code] = val
     try:
         cx, cy, r = float(g[10]), float(g[20]), float(g[40])
     except KeyError:
         return None
+    # Mirrored OCS (sdk.dxf_ocs_sign). Length never depends on it; points do.
+    # A tilted entity (sign 0) passes through unchanged - its cut length is
+    # still real, so it keeps counting.
+    sign = sdk.dxf_ocs_sign(g.get(210, 0), g.get(220, 0), g.get(230, 1))
+    cx, cy, d0, d1 = sdk.dxf_ocs_arc(cx, cy, float(g.get(50, 0.0)),
+                                     float(g.get(51, 360.0)), sign)
     if full_circle:
         a0, sweep = 0.0, math.tau
     else:
-        a0 = math.radians(float(g.get(50, 0.0)))
-        a1 = math.radians(float(g.get(51, 360.0)))
+        a0 = math.radians(d0)
+        a1 = math.radians(d1)
         sweep = (a1 - a0) % math.tau or math.tau
     n = max(8, int(abs(sweep) / math.tau * 64) + 1)
     pts = [(cx + r * math.cos(a0 + sweep * t / n), cy + r * math.sin(a0 + sweep * t / n))
@@ -278,8 +284,9 @@ def _build_arc(groups, full_circle=False):
     return {"layer": g.get(8, "0"), "points": pts, "length": r * sweep}
 
 
-def _polyline_entity(layer, verts, closed):
-    verts = [v for v in verts if v[1] is not None]
+def _polyline_entity(layer, verts, closed, sign=1):
+    verts = [list(sdk.dxf_ocs_vertex(v[0], v[1], v[2], sign))
+             for v in verts if v[1] is not None]
     if len(verts) < 2:
         return None
     total = 0.0
@@ -294,6 +301,7 @@ def _polyline_entity(layer, verts, closed):
 
 def _build_lwpolyline(groups):
     layer, flags = "0", 0
+    ext = {210: 0, 220: 0, 230: 1}
     verts = []  # [x, y, bulge]
     for code, val in groups:
         if code == 8:
@@ -306,17 +314,26 @@ def _build_lwpolyline(groups):
             verts[-1][1] = float(val)
         elif code == 42 and verts:
             verts[-1][2] = float(val)
-    return _polyline_entity(layer, verts, closed=bool(flags & 1))
+        elif code in ext:
+            ext[code] = val
+    return _polyline_entity(layer, verts, closed=bool(flags & 1),
+                            sign=sdk.dxf_ocs_sign(ext[210], ext[220], ext[230]))
 
 
 def _build_polyline(pairs, j):
     groups, j = _collect_until_next_entity(pairs, j)
     layer, flags = "0", 0
+    ext = {210: 0, 220: 0, 230: 1}
     for code, val in groups:
         if code == 8:
             layer = val
         elif code == 70:
             flags = int(val)
+        elif code in ext:
+            ext[code] = val
+    # 2D polylines are in the OCS; 3D polylines/meshes (8/16/64) are world.
+    sign = 1 if flags & (8 | 16 | 64) else sdk.dxf_ocs_sign(
+        ext[210], ext[220], ext[230])
     verts = []
     n = len(pairs)
     while j < n:
@@ -341,7 +358,7 @@ def _build_polyline(pairs, j):
             break
         else:
             j += 1
-    return _polyline_entity(layer, verts, closed=bool(flags & 1)), j
+    return _polyline_entity(layer, verts, closed=bool(flags & 1), sign=sign), j
 
 
 def parse_dxf(path):
@@ -473,7 +490,7 @@ def build_dxf_index(iges_folder, log, cancel_event=None):
     return index, suspect, multilayer, empty
 
 
-VERSION = "2.8.2"
+VERSION = "2.8.3"
 
 # We reproduce EVERY batch-list column verbatim, in its native order, then
 # append our own generated columns after them. The batch list's own 'Material'

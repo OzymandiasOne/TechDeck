@@ -182,21 +182,30 @@ def _build_line(groups):
             "points": [p1, p2], "length": math.dist(p1, p2)}
 
 
+_TILTED = {"tilted": True}   # builder result: a 2D entity that isn't flat
+
+
 def _build_arc(groups, full_circle=False):
     g = {}
     for code, val in groups:
-        if code in (8, 10, 20, 40, 50, 51):
+        if code in (8, 10, 20, 40, 50, 51, 210, 220, 230):
             g[code] = val
     try:
         cx, cy, r = float(g[10]), float(g[20]), float(g[40])
     except KeyError:
         return None
+    # Mirrored OCS (extrusion 0,0,-1) - see sdk.dxf_ocs_sign.
+    sign = sdk.dxf_ocs_sign(g.get(210, 0), g.get(220, 0), g.get(230, 1))
+    if sign == 0:
+        return _TILTED
+    cx, cy, d0, d1 = sdk.dxf_ocs_arc(cx, cy, float(g.get(50, 0.0)),
+                                     float(g.get(51, 360.0)), sign)
     if full_circle:
         a0, sweep = 0.0, math.tau
         etype = "CIRCLE"
     else:
-        a0 = math.radians(float(g.get(50, 0.0)))
-        a1 = math.radians(float(g.get(51, 360.0)))
+        a0 = math.radians(d0)
+        a1 = math.radians(d1)
         sweep = (a1 - a0) % math.tau or math.tau
         etype = "ARC"
     ent = {"type": etype, "layer": g.get(8, "0"),
@@ -209,8 +218,17 @@ def _build_arc(groups, full_circle=False):
     return ent
 
 
+def _ocs_verts(verts, sign):
+    """Polyline vertices [x, y, bulge] from the entity's OCS to world, in place."""
+    for v in verts:
+        if v[0] is not None and v[1] is not None:
+            v[0], v[1], v[2] = sdk.dxf_ocs_vertex(v[0], v[1], v[2], sign)
+    return verts
+
+
 def _build_lwpolyline(groups):
     layer, flags = "0", 0
+    ext = {210: 0, 220: 0, 230: 1}
     verts = []  # each: [x, y, bulge]
     for code, val in groups:
         if code == 8:
@@ -223,18 +241,30 @@ def _build_lwpolyline(groups):
             verts[-1][1] = float(val)
         elif code == 42 and verts:
             verts[-1][2] = float(val)
-    return _polyline_entity("LWPOLYLINE", layer, verts, closed=bool(flags & 1))
+        elif code in ext:
+            ext[code] = val
+    sign = sdk.dxf_ocs_sign(ext[210], ext[220], ext[230])
+    if sign == 0:
+        return _TILTED
+    return _polyline_entity("LWPOLYLINE", layer, _ocs_verts(verts, sign),
+                            closed=bool(flags & 1))
 
 
 def _build_polyline(pairs, j):
     """Heavy POLYLINE: consume VERTEX entities through SEQEND. Returns (entity, next_j)."""
     groups, j = _collect_until_next_entity(pairs, j)
     layer, flags = "0", 0
+    ext = {210: 0, 220: 0, 230: 1}
     for code, val in groups:
         if code == 8:
             layer = val
         elif code == 70:
             flags = int(val)
+        elif code in ext:
+            ext[code] = val
+    # 2D polylines are in the OCS; 3D polylines/meshes (8/16/64) are world.
+    sign = 1 if flags & (8 | 16 | 64) else sdk.dxf_ocs_sign(
+        ext[210], ext[220], ext[230])
     verts = []
     n = len(pairs)
     while j < n:
@@ -260,7 +290,10 @@ def _build_polyline(pairs, j):
             break
         else:
             j += 1
-    return _polyline_entity("POLYLINE", layer, verts, closed=bool(flags & 1)), j
+    if sign == 0:
+        return _TILTED, j
+    return _polyline_entity("POLYLINE", layer, _ocs_verts(verts, sign),
+                            closed=bool(flags & 1)), j
 
 
 def _polyline_entity(etype, layer, verts, closed):
@@ -347,6 +380,11 @@ def parse_dxf(path):
             else:
                 skipped[val] = skipped.get(val, 0) + 1
                 i += 1
+                continue
+            if ent is _TILTED:
+                # Reported, never drawn as if it were flat.
+                key = f"{val} (tilted)"
+                skipped[key] = skipped.get(key, 0) + 1
                 continue
             if ent is not None:
                 ent["span"] = (start, i - 1)
@@ -624,14 +662,20 @@ def _parse(path):
             if val in ("LINE", "ARC", "CIRCLE", "LWPOLYLINE"):
                 groups, idxs, i = _collect(pairs, i + 1)
                 ent = _build_entity(val, groups, idxs)
-                if ent is not None:
+                if ent is _TILTED:
+                    key = f"{val} (tilted)"
+                    skipped[key] = skipped.get(key, 0) + 1
+                elif ent is not None:
                     entities.append(ent)
             elif val == "POLYLINE":
                 # Heavy POLYLINE (the only polyline flavor in R12 exports,
                 # which is what most customer files are) - holes/slots drawn
                 # this way must offset like LWPOLYLINEs.
                 ent, i = _build_polyline_patch(pairs, i + 1)
-                if ent is not None:
+                if ent is _TILTED:
+                    skipped["POLYLINE (tilted)"] = (
+                        skipped.get("POLYLINE (tilted)", 0) + 1)
+                elif ent is not None:
                     entities.append(ent)
                 else:
                     skipped["POLYLINE"] = skipped.get("POLYLINE", 0) + 1
@@ -651,6 +695,9 @@ def _parse(path):
 
 
 def _build_entity(etype, groups, idxs):
+    """Geometry is converted to WORLD coordinates here (mirrored OCS flipped,
+    see sdk.dxf_ocs_sign); ent["ocs"] keeps the sign so _patch_segments can
+    flip values back before writing them into the file."""
     g, gi = {}, {}
     verts = []  # LWPOLYLINE: [x, y, bulge, idx10, idx20, idx42]
     flags = 0
@@ -668,29 +715,44 @@ def _build_entity(etype, groups, idxs):
             elif code == 42 and verts:
                 verts[-1][2] = float(val)
                 verts[-1][5] = idx
-        elif code in (8, 10, 20, 11, 21, 40, 50, 51):
+            elif code in (210, 220, 230):
+                g[code] = val
+        elif code in (8, 10, 20, 11, 21, 40, 50, 51, 210, 220, 230):
             g[code], gi[code] = val, idx
 
-    ent = {"etype": etype, "layer": g.get(8, "0"), "idx8": gi.get(8)}
+    sign = 1
+    if etype != "LINE":           # LINE is always world coordinates
+        sign = sdk.dxf_ocs_sign(g.get(210, 0), g.get(220, 0), g.get(230, 1))
+        if sign == 0:
+            return _TILTED
+    ent = {"etype": etype, "layer": g.get(8, "0"), "idx8": gi.get(8),
+           "ocs": sign}
     try:
         if etype == "LINE":
             ent["p1"] = (float(g[10]), float(g[20]))
             ent["p2"] = (float(g[11]), float(g[21]))
             ent["gi"] = gi
         elif etype == "CIRCLE":
-            ent["c"] = (float(g[10]), float(g[20]))
+            cx, cy, _a, _b = sdk.dxf_ocs_arc(float(g[10]), float(g[20]),
+                                             0.0, 360.0, sign)
+            ent["c"] = (cx, cy)
             ent["r"] = float(g[40])
             ent["gi"] = gi
         elif etype == "ARC":
-            ent["c"] = (float(g[10]), float(g[20]))
+            cx, cy, d0, d1 = sdk.dxf_ocs_arc(
+                float(g[10]), float(g[20]),
+                float(g.get(50, 0.0)), float(g.get(51, 360.0)), sign)
+            ent["c"] = (cx, cy)
             ent["r"] = float(g[40])
-            ent["a0"] = math.radians(float(g.get(50, 0.0)))
-            ent["a1"] = math.radians(float(g.get(51, 360.0)))
+            ent["a0"] = math.radians(d0)
+            ent["a1"] = math.radians(d1)
             ent["gi"] = gi
         elif etype == "LWPOLYLINE":
             vs = [v for v in verts if v[1] is not None]
             if len(vs) < 2:
                 return None
+            for v in vs:
+                v[0], v[1], v[2] = sdk.dxf_ocs_vertex(v[0], v[1], v[2], sign)
             ent["verts"] = vs
             ent["closed"] = bool(flags & 1)
     except KeyError:
@@ -706,11 +768,14 @@ def _build_polyline_patch(pairs, j):
     can't be offset as flat outlines."""
     groups, idxs, j = _collect(pairs, j)
     layer, idx8, flags = "0", None, 0
+    ext = {210: 0, 220: 0, 230: 1}
     for (code, val), idx in zip(groups, idxs):
         if code == 8:
             layer, idx8 = val, idx
         elif code == 70:
             flags = int(val)
+        elif code in ext:
+            ext[code] = val
     verts = []  # [x, y, bulge, idx10, idx20, idx42] - matches LWPOLYLINE
     n = len(pairs)
     while j < n and pairs[j] == (0, "VERTEX"):
@@ -734,7 +799,13 @@ def _build_polyline_patch(pairs, j):
     # 2=curve-fit, 4=spline-fit, 8=3D polyline, 16=3D mesh, 64=polyface mesh
     if flags & (2 | 4 | 8 | 16 | 64) or len(verts) < 2:
         return None, j
-    return {"etype": "POLYLINE", "layer": layer, "idx8": idx8,
+    # Flat 2D polyline: vertices live in its OCS (see _build_entity).
+    sign = sdk.dxf_ocs_sign(ext[210], ext[220], ext[230])
+    if sign == 0:
+        return _TILTED, j
+    for v in verts:
+        v[0], v[1], v[2] = sdk.dxf_ocs_vertex(v[0], v[1], v[2], sign)
+    return {"etype": "POLYLINE", "layer": layer, "idx8": idx8, "ocs": sign,
             "verts": verts, "closed": bool(flags & 1)}, j
 
 
@@ -1103,21 +1174,28 @@ def _patch_segments(segs, replace):
                         "unsupported file flavor.")
                 a_ccw0 = seg["ea"] if rev else seg["sa"]
                 a_ccw1 = seg["sa"] if rev else seg["ea"]
+                # Geometry is world; a mirrored arc's file angles are not.
+                _cx, _cy, d0, d1 = sdk.dxf_ocs_arc(
+                    0.0, 0.0, math.degrees(a_ccw0) % 360.0,
+                    math.degrees(a_ccw1) % 360.0, ent.get("ocs", 1))
                 replace[2 * gi[40] + 1] = _fmt(seg["r"])
-                replace[2 * gi[50] + 1] = _fmt(math.degrees(a_ccw0) % 360.0)
-                replace[2 * gi[51] + 1] = _fmt(math.degrees(a_ccw1) % 360.0)
+                replace[2 * gi[50] + 1] = _fmt(d0)
+                replace[2 * gi[51] + 1] = _fmt(d1)
         else:  # ("pv", ent, vertex_index)
             vi = seg["src"][2]
             vert = ent["verts"][vi]
+            sign = ent.get("ocs", 1)
             p = _seg_start(seg)
-            replace[2 * vert[3] + 1] = _fmt(p[0])
-            replace[2 * vert[4] + 1] = _fmt(p[1])
+            # World -> the polyline's own OCS before writing (mirrored files).
+            fx, fy, _b = sdk.dxf_ocs_vertex(p[0], p[1], 0.0, sign)
+            replace[2 * vert[3] + 1] = _fmt(fx)
+            replace[2 * vert[4] + 1] = _fmt(fy)
             # Duplicate vertices _prep_poly_loop dropped from the geometry
             # still exist in the FILE - move them with the vertex they
             # coincide with or they'd kink the offset outline.
             for dup in ent.get("copatch", {}).get(vi, ()):
-                replace[2 * dup[3] + 1] = _fmt(p[0])
-                replace[2 * dup[4] + 1] = _fmt(p[1])
+                replace[2 * dup[3] + 1] = _fmt(fx)
+                replace[2 * dup[4] + 1] = _fmt(fy)
             if seg["k"] == "a":
                 new_bulge = math.tan(_sweep(seg) / 4.0)
                 if not seg["ccw"]:
@@ -1125,6 +1203,8 @@ def _patch_segments(segs, replace):
                 if vert[5] is None:
                     raise LoopOffsetError(
                         "A polyline arc vertex has no bulge code to patch.")
+                _x, _y, new_bulge = sdk.dxf_ocs_vertex(0.0, 0.0, new_bulge,
+                                                       sign)
                 replace[2 * vert[5] + 1] = _fmt(new_bulge)
 
 
